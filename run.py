@@ -112,11 +112,12 @@ def open_browser():
 
 def run_server():
     """Запускает сервер uvicorn как subprocess и перезапускает при необходимости."""
-    HOST = "127.0.0.1"
+    # 0.0.0.0 — слушать на всех интерфейсах (обязательно для Docker)
+    HOST = "0.0.0.0"
     PORT = 8000
-
+    
     print("\n🚀 Запуск сервера...")
-    print(f"  http://{HOST}:{PORT}")
+    print(f"  http://localhost:{PORT}")
     print("Остановка: Ctrl+C\n")
     
     uvicorn_process = None
