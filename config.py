@@ -5,9 +5,12 @@
 """
 from __future__ import annotations
 
+import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 APP_NAME = "Аннотатор документов"
 APP_VERSION = "2.0.0"
@@ -16,7 +19,29 @@ BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = BASE_DIR / "data"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 
+logger = logging.getLogger(__name__)
+
 _TRUE_VALUES = {"1", "true", "yes", "on", "да"}
+_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h)$")
+
+
+def normalize_keep_alive(value: Optional[str]) -> Optional[str]:
+    """Приводит OLLAMA_KEEP_ALIVE к формату, который понимает Ollama.
+
+    Ollama принимает длительность Go (``15m``, ``1h``) или число секунд.
+    Устаревшее ``-1`` («держать вечно») больше не парсится и приводит к HTTP 400,
+    поэтому такие значения отбрасываются — используется таймаут сервера.
+    """
+    raw = (value or "").strip().lower()
+    if not raw:
+        return None
+    if raw in {"-1", "0", "0s", "off", "none"}:
+        return None
+    if raw.isdigit():
+        return f"{raw}s"
+    if _DURATION_RE.match(raw):
+        return raw
+    return None
 
 
 def _env_str(name: str, default: str) -> str:
@@ -52,7 +77,7 @@ class Settings:
     ollama_url: str
     connect_timeout: int
     read_timeout: int
-    keep_alive: str
+    keep_alive: Optional[str]
 
     enable_translation: bool
     enable_review: bool
@@ -62,6 +87,8 @@ class Settings:
     max_chunks: int
 
     max_pdf_pages: int
+    ocr_lang: str
+    ocr_dpi: int
     max_upload_mb: int
     task_ttl_hours: int
 
@@ -101,11 +128,19 @@ def load_settings() -> Settings:
         _env_str("DATA_DIR", str(DEFAULT_DATA_DIR))
     ).expanduser().resolve()
 
+    raw_keep_alive = _env_str("OLLAMA_KEEP_ALIVE", "15m")
+    keep_alive = normalize_keep_alive(raw_keep_alive)
+    if raw_keep_alive and keep_alive is None:
+        logger.warning(
+            "OLLAMA_KEEP_ALIVE=%r не поддерживается Ollama; используется значение по умолчанию.",
+            raw_keep_alive,
+        )
+
     return Settings(
         ollama_url=_env_str("OLLAMA_URL", DEFAULT_OLLAMA_URL).rstrip("/"),
         connect_timeout=_env_int("OLLAMA_CONNECT_TIMEOUT", 10, 1, 120),
         read_timeout=_env_int("OLLAMA_READ_TIMEOUT", 900, 30, 7200),
-        keep_alive=_env_str("OLLAMA_KEEP_ALIVE", "15m"),
+        keep_alive=keep_alive,
         enable_translation=_env_bool("ENABLE_TRANSLATION", True),
         enable_review=_env_bool("ENABLE_REVIEW", True),
         max_annotation_chars=_env_int("MAX_ANNOTATION_CHARS", 800, 200, 4000),
@@ -113,6 +148,8 @@ def load_settings() -> Settings:
         chunk_chars=_env_int("CHUNK_CHARS", 6000, 1000, 20000),
         max_chunks=_env_int("MAX_CHUNKS", 12, 1, 200),
         max_pdf_pages=_env_int("MAX_PDF_PAGES", 50, 1, 500),
+        ocr_lang=_env_str("OCR_LANG", "rus+eng"),
+        ocr_dpi=_env_int("OCR_DPI", 200, 100, 400),
         max_upload_mb=_env_int("MAX_UPLOAD_MB", 50, 1, 500),
         task_ttl_hours=_env_int("TASK_TTL_HOURS", 6, 1, 168),
         host=_env_str("HOST", "127.0.0.1"),

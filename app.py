@@ -65,7 +65,11 @@ async def lifespan(_: FastAPI):
     settings.ensure_dirs()
     store.cleanup_uploads()
     runner.start()
-    logger.info("Сервер запущен. Ollama: %s", settings.ollama_url)
+    logger.info(
+        "Сервер запущен. Ollama: %s, keep_alive: %s",
+        settings.ollama_url,
+        settings.keep_alive or "по умолчанию",
+    )
     try:
         yield
     finally:
@@ -666,7 +670,12 @@ def fix_result(task_id: str, result_id: str, payload: ReprocessPayload):
 
 
 def _processor(reporter: NullReporter) -> DocumentProcessor:
-    return DocumentProcessor(log=reporter.log, max_pdf_pages=settings.max_pdf_pages)
+    return DocumentProcessor(
+        log=reporter.log,
+        max_pdf_pages=settings.max_pdf_pages,
+        ocr_lang=settings.ocr_lang,
+        ocr_dpi=settings.ocr_dpi,
+    )
 
 
 # -------------------------------------------------------------------- экспорт

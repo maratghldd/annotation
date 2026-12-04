@@ -42,7 +42,10 @@ def run_folder_job(
 
     reporter = TaskReporter(store, task_id)
     processor = DocumentProcessor(
-        log=reporter.log, max_pdf_pages=settings.max_pdf_pages
+        log=reporter.log,
+        max_pdf_pages=settings.max_pdf_pages,
+        ocr_lang=settings.ocr_lang,
+        ocr_dpi=settings.ocr_dpi,
     )
     source = Path(task.source)
 
@@ -84,7 +87,10 @@ def run_file_job(
     reporter = TaskReporter(store, task_id)
     reporter.log(f"Анализ файла: {relative_name}")
     processor = DocumentProcessor(
-        log=reporter.log, max_pdf_pages=settings.max_pdf_pages
+        log=reporter.log,
+        max_pdf_pages=settings.max_pdf_pages,
+        ocr_lang=settings.ocr_lang,
+        ocr_dpi=settings.ocr_dpi,
     )
     _execute(
         store,

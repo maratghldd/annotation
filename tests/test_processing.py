@@ -89,8 +89,38 @@ def test_pdf_without_text_raises(tmp_path):
     document.close()
 
     processor = DocumentProcessor()
-    with pytest.raises(PipelineError):
+    with pytest.raises(PipelineError) as error:
         processor.prepare(pdf_path, tmp_path / "out", pdf_path.name)
+    assert "OCR" in str(error.value)
+
+
+def test_pdf_without_text_uses_ocr_when_available(tmp_path, monkeypatch):
+    fitz = pytest.importorskip("fitz")
+    pdf_path = tmp_path / "scan.pdf"
+    document = fitz.open()
+    document.new_page()
+    document.save(str(pdf_path))
+    document.close()
+
+    processor = DocumentProcessor()
+    monkeypatch.setattr(
+        processor, "_ocr_page", lambda page, number: "Распознанный текст скана."
+    )
+    prepared = processor.prepare(pdf_path, tmp_path / "out", pdf_path.name)
+
+    assert "Распознанный текст" in processor.extract_text(prepared)
+
+
+def test_docx_text_from_header_when_body_is_empty(tmp_path):
+    path = tmp_path / "header-only.docx"
+    document = Document()
+    section = document.sections[0]
+    section.header.paragraphs[0].text = "Шапка документа"
+    document.add_paragraph("")
+    document.save(str(path))
+
+    processor = DocumentProcessor()
+    assert "Шапка документа" in processor.extract_text(path)
 
 
 def test_doc_without_libreoffice_raises(tmp_path):

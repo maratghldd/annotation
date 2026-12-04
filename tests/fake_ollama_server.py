@@ -72,6 +72,7 @@ def build_response(prompt: str) -> str:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     delay = 0.02
+    reject_keep_alive = False
 
     def log_message(self, fmt, *args):  # тихий режим
         return
@@ -111,6 +112,17 @@ class Handler(BaseHTTPRequestHandler):
             payload = {}
 
         response = build_response(payload.get("prompt", ""))
+        if Handler.reject_keep_alive and "keep_alive" in payload:
+            self._send_json(
+                {
+                    "error": (
+                        "time: missing unit in duration "
+                        f'"{payload["keep_alive"]}"'
+                    )
+                },
+                status=400,
+            )
+            return
         if not payload.get("stream"):
             self._send_json({"model": payload.get("model", ""), "response": response, "done": True})
             return
@@ -140,8 +152,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Заглушка Ollama")
     parser.add_argument("--port", type=int, default=11500)
     parser.add_argument("--delay", type=float, default=0.02)
+    parser.add_argument(
+        "--reject-keep-alive",
+        action="store_true",
+        help="Отвечать HTTP 400, если в запросе есть keep_alive",
+    )
     args = parser.parse_args()
     Handler.delay = max(0.0, args.delay)
+    Handler.reject_keep_alive = args.reject_keep_alive
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"Фейковая Ollama: http://127.0.0.1:{args.port}")

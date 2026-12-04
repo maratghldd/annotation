@@ -37,17 +37,18 @@ if exist .pytest_cache rmdir /s /q .pytest_cache
 if exist FLASH_DRIVE_READY rmdir /s /q FLASH_DRIVE_READY
 mkdir FLASH_DRIVE_READY
 
-copy /Y app.py              FLASH_DRIVE_READY\
-copy /Y config.py           FLASH_DRIVE_READY\
-copy /Y run.py              FLASH_DRIVE_READY\
-copy /Y requirements.txt    FLASH_DRIVE_READY\
-copy /Y Dockerfile          FLASH_DRIVE_READY\
-copy /Y docker-compose.yml  FLASH_DRIVE_READY\
-copy /Y DEPLOYMENT.md       FLASH_DRIVE_READY\
-copy /Y QUICK_START.md      FLASH_DRIVE_READY\
-copy /Y README.md           FLASH_DRIVE_READY\
-copy /Y run_offline.bat     FLASH_DRIVE_READY\
-copy /Y annotator.tar       FLASH_DRIVE_READY\
+copy /Y app.py               FLASH_DRIVE_READY\
+copy /Y config.py            FLASH_DRIVE_READY\
+copy /Y run.py               FLASH_DRIVE_READY\
+copy /Y requirements.txt     FLASH_DRIVE_READY\
+copy /Y requirements-ocr.txt FLASH_DRIVE_READY\
+copy /Y Dockerfile           FLASH_DRIVE_READY\
+copy /Y docker-compose.yml   FLASH_DRIVE_READY\
+copy /Y DEPLOYMENT.md        FLASH_DRIVE_READY\
+copy /Y QUICK_START.md       FLASH_DRIVE_READY\
+copy /Y README.md            FLASH_DRIVE_READY\
+copy /Y run_offline.bat      FLASH_DRIVE_READY\
+copy /Y annotator.tar        FLASH_DRIVE_READY\
 
 xcopy /E /I /Y core      FLASH_DRIVE_READY\core >nul
 xcopy /E /I /Y prompts   FLASH_DRIVE_READY\prompts >nul

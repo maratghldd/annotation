@@ -4,6 +4,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import Callable, Iterator, List, Optional, Union
 
@@ -12,11 +13,13 @@ from docx.document import Document as DocxDocument
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from lxml import etree
 
 from .errors import PipelineError
 from .text import normalize_text
 
 SUPPORTED_EXTENSIONS = (".docx", ".doc", ".pdf")
+_WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 _LIBREOFFICE_CANDIDATES = (
     r"C:\Program Files\LibreOffice\program\soffice.exe",
@@ -52,9 +55,13 @@ class DocumentProcessor:
         self,
         log: Optional[Callable[[str], None]] = None,
         max_pdf_pages: int = 50,
+        ocr_lang: str = "rus+eng",
+        ocr_dpi: int = 200,
     ) -> None:
         self._log = log or (lambda message: None)
         self.max_pdf_pages = max_pdf_pages
+        self.ocr_lang = ocr_lang
+        self.ocr_dpi = ocr_dpi
         self.libreoffice_path = find_libreoffice()
 
     # ------------------------------------------------------------ Поиск файлов
@@ -156,20 +163,63 @@ class DocumentProcessor:
                     f"PDF содержит {total_pages} стр., обработаны первые {pages}."
                 )
             page_texts: List[str] = []
+            ocr_pages: List[int] = []
             for index in range(pages):
-                text = pdf[index].get_text("text")
-                if text and text.strip():
-                    page_texts.append(text.strip())
+                page = pdf[index]
+                # sort=True даёт более предсказуемый порядок блоков, чем поток PDF.
+                text = page.get_text("text", sort=True).strip()
+                if not text:
+                    text = self._ocr_page(page, index + 1)
+                    if text:
+                        ocr_pages.append(index + 1)
+                if text:
+                    page_texts.append(text)
         finally:
             pdf.close()
 
+        if ocr_pages:
+            preview = ", ".join(str(number) for number in ocr_pages[:10])
+            suffix = "…" if len(ocr_pages) > 10 else ""
+            self._log(f"OCR применён к страницам: {preview}{suffix}")
+
         if not page_texts:
-            raise PipelineError("В PDF не найден текстовый слой (возможно, это сканы).")
+            raise PipelineError(
+                "В PDF не найден текст: похоже, это скан без текстового слоя. "
+                "Для OCR установите Tesseract и pytesseract "
+                "(pip install -r requirements-ocr.txt)."
+            )
 
         document = Document()
         document.add_paragraph("\n\n".join(page_texts))
         document.save(str(destination))
         return destination
+
+    def _ocr_page(self, page, number: int) -> str:
+        """Пробует распознать страницу PDF, если нет текстового слоя."""
+        try:
+            import pytesseract
+            from PIL import Image
+        except ImportError:
+            self._log(
+                f"Страница {number}: текста нет, OCR недоступен "
+                "(pytesseract/Pillow не установлены)."
+            )
+            return ""
+
+        try:
+            pixmap = page.get_pixmap(dpi=self.ocr_dpi, alpha=False)
+            image = Image.frombytes(
+                "RGB", (pixmap.width, pixmap.height), pixmap.samples
+            )
+            try:
+                text = pytesseract.image_to_string(image, lang=self.ocr_lang)
+            except pytesseract.TesseractError:
+                # Например, не установлен языковой пакет rus.
+                text = pytesseract.image_to_string(image, lang="eng")
+            return text.strip()
+        except Exception as error:  # noqa: BLE001 - OCR не должен ронять документ
+            self._log(f"Страница {number}: OCR не удался ({error}).")
+            return ""
 
     # ------------------------------------------------------------ Чтение
 
@@ -203,4 +253,50 @@ class DocumentProcessor:
                 if cells:
                     blocks.append(" | ".join(cells))
 
+        if not blocks:
+            # Текст может быть только в надписях, колонтитулах или сносках.
+            return DocumentProcessor._extract_raw_text(docx_path)
+
         return normalize_text("\n\n".join(blocks))
+
+    @staticmethod
+    def _extract_raw_text(docx_path: Path) -> str:
+        """Аварийное извлечение всего текста из XML пакета .docx.
+
+        Нужно для документов, где python-docx не видит абзацев: текст в
+        надписях, колонтитулах, сносках. Порядок и структура при этом теряются.
+        """
+        try:
+            with zipfile.ZipFile(docx_path) as archive:
+                names = archive.namelist()
+                ordered: List[str] = []
+                for name in ("word/document.xml", "word/footnotes.xml"):
+                    if name in names:
+                        ordered.append(name)
+                ordered.extend(
+                    sorted(
+                        name
+                        for name in names
+                        if name.startswith("word/header")
+                        or name.startswith("word/footer")
+                    )
+                )
+
+                chunks: List[str] = []
+                for name in ordered:
+                    try:
+                        root = etree.fromstring(archive.read(name))
+                    except (etree.XMLSyntaxError, KeyError):
+                        continue
+                    texts = root.xpath(
+                        "//w:t/text()", namespaces={"w": _WORD_NAMESPACE}
+                    )
+                    joined = " ".join(
+                        text.strip() for text in texts if text and text.strip()
+                    )
+                    if joined and joined not in chunks:
+                        chunks.append(joined)
+        except (OSError, zipfile.BadZipFile):
+            return ""
+
+        return normalize_text("\n\n".join(chunks))

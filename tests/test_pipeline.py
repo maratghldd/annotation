@@ -144,7 +144,10 @@ def test_annotation_is_clamped_to_limit(analyzer_factory, tmp_path):
 
 
 def test_long_document_uses_digests(analyzer_factory, tmp_path):
-    paragraphs = [f"Раздел {index}. " + "Подробности договора. " * 12 for index in range(6)]
+    paragraphs = [
+        f"Розділ {index}. " + "Деталі договору щодо поставки обладнання. " * 12
+        for index in range(6)
+    ]
     source = make_docx(tmp_path / "doc.docx", paragraphs)
     client = FakeClient()
     analyzer = analyzer_factory(
@@ -207,7 +210,7 @@ def test_review_bad_format_gives_warnings(analyzer_factory, tmp_path):
 
 
 def test_translation_failure_falls_back_to_original(analyzer_factory, tmp_path):
-    source = make_docx(tmp_path / "doc.docx", ["Текст документа."])
+    source = make_docx(tmp_path / "doc.docx", ["Документ містить текст про поставку."])
     client = FakeClient(fail_translate=True)
     analyzer = analyzer_factory(client, enable_translation=True)
     reporter = DummyReporter()
@@ -216,6 +219,24 @@ def test_translation_failure_falls_back_to_original(analyzer_factory, tmp_path):
 
     assert result.status == "success"
     assert any("использую оригинал" in message for message in reporter.logs)
+
+
+def test_russian_text_skips_translation(analyzer_factory, tmp_path):
+    text = (
+        "Документ содержит методические рекомендации по защите терминалов "
+        "спутниковой связи. Необходимо учитывать влияние радиоэлектронной борьбы "
+        "на скорость передачи данных и обеспечивать работоспособность оборудования."
+    )
+    source = make_docx(tmp_path / "doc.docx", [text])
+    client = FakeClient()
+    analyzer = analyzer_factory(client, enable_translation=True)
+    reporter = DummyReporter()
+
+    result = analyzer.analyze(source, tmp_path / "out", source.name, reporter)
+
+    assert result.status == "success"
+    assert "translate" not in [kind for _, kind in client.calls]
+    assert any("перевод пропущен" in message.lower() for message in reporter.logs)
 
 
 def test_empty_annotation_is_error(analyzer_factory, tmp_path):

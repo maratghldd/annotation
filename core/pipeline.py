@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable, List, Optional, Protocol, Tuple
 
 from .errors import Cancelled, OllamaError, PipelineError
+from .language import detect_language
 from .ollama import ModelSet, OllamaClient
 from .processing import DocumentProcessor
 from .prompts import PromptStore
@@ -262,8 +263,13 @@ class DocumentAnalyzer:
 
         working = chunks
         if self.options.enable_translation:
-            working = self._translate(chunks, filename, reporter)
-            reporter.log(f"Перевод готов: {len(working)} фрагм.")
+            language = detect_language(text)
+            if language == "ru":
+                reporter.log("Текст уже на русском — перевод пропущен.")
+            else:
+                reporter.log("Текст не на русском — перевожу.")
+                working = self._translate(chunks, filename, reporter)
+                reporter.log(f"Перевод готов: {len(working)} фрагм.")
 
         digest_material: Optional[str] = None
         review_source = "\n\n".join(working)

@@ -65,6 +65,22 @@
    Браузер откроется на <http://127.0.0.1:8000>. Если Ollama не отвечает,
    запустите её командой `ollama serve`.
 
+### Если нужны сканы PDF (OCR)
+
+1. Установите Tesseract с русским языком:
+   - Windows: <https://github.com/UB-Mannheim/tesseract/wiki> (при установке
+     отметьте Russian);
+   - Linux: `sudo apt install tesseract-ocr tesseract-ocr-rus`.
+2. Установите Python-обвязку:
+
+   ```bat
+   python -m pip install -r requirements-ocr.txt
+   ```
+
+3. При необходимости задайте языки: `set OCR_LANG=rus+eng`.
+   Без Tesseract приложение продолжит работать, но сканы будут пропускаться
+   с сообщением об OCR.
+
 ---
 
 ## Способ 2. Docker

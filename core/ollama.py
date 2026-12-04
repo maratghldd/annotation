@@ -7,12 +7,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence, Set, Tuple
 
 import requests
 
 from .errors import Cancelled, OllamaError, OllamaUnavailable
+
+logger = logging.getLogger(__name__)
 
 CancelCheck = Optional[Callable[[], bool]]
 
@@ -64,7 +67,7 @@ class OllamaClient:
         base_url: str,
         connect_timeout: int = 10,
         read_timeout: int = 900,
-        keep_alive: str = "15m",
+        keep_alive: Optional[str] = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = (connect_timeout, read_timeout)
@@ -170,10 +173,34 @@ class OllamaClient:
             "prompt": prompt,
             "stream": True,
             "think": False,
-            "keep_alive": self.keep_alive,
             "options": {"temperature": temperature},
         }
+        if self.keep_alive:
+            payload["keep_alive"] = self.keep_alive
 
+        try:
+            return self._generate_stream(payload, model, cancel)
+        except OllamaError as error:
+            # Разные версии Ollama по-разному разбирают keep_alive.
+            # Если проблема только в нём — повторяем без параметра.
+            if "keep_alive" in payload and self._is_keep_alive_error(error):
+                logger.warning(
+                    "Ollama отклонила keep_alive=%r (%s). Повторяю без параметра.",
+                    payload["keep_alive"],
+                    error,
+                )
+                payload.pop("keep_alive", None)
+                return self._generate_stream(payload, model, cancel)
+            raise
+
+    @staticmethod
+    def _is_keep_alive_error(error: Exception) -> bool:
+        text = str(error).lower()
+        return "duration" in text or "keep_alive" in text or "keep alive" in text
+
+    def _generate_stream(
+        self, payload: dict, model: str, cancel: CancelCheck
+    ) -> str:
         try:
             response = requests.post(
                 self._url("/api/generate"),
@@ -236,10 +263,26 @@ class OllamaClient:
 
     def warm_up(self, model: str) -> None:
         """Просит Ollama загрузить модель в память заранее."""
-        payload = {"model": model, "prompt": "", "stream": False, "keep_alive": self.keep_alive}
+        payload = {"model": model, "prompt": "", "stream": False}
+        if self.keep_alive:
+            payload["keep_alive"] = self.keep_alive
+
         response = self._request("POST", "/api/generate", json=payload)
-        if response.status_code != 200:
-            raise OllamaError(self._error_message(response, model))
+        if response.status_code == 200:
+            return
+
+        error = self._error_message(response, model)
+        if "keep_alive" in payload and self._is_keep_alive_error(OllamaError(error)):
+            logger.warning(
+                "Ollama отклонила keep_alive=%r при прогреве. Повторяю без параметра.",
+                payload["keep_alive"],
+            )
+            payload.pop("keep_alive", None)
+            response = self._request("POST", "/api/generate", json=payload)
+            if response.status_code == 200:
+                return
+            error = self._error_message(response, model)
+        raise OllamaError(error)
 
     def tags_for_diagnostics(self) -> Sequence[str]:
         """Имена всех доступных моделей (для сообщений об ошибках)."""
