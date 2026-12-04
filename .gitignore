@@ -1,0 +1,21 @@
+﻿__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Данные времени выполнения
+data/
+uploads/
+results/
+
+# Инструменты
+.idea/
+.vscode/
+.DS_Store
+
+# Сборка офлайн-носителя
+annotator.tar
+FLASH_DRIVE_READY/

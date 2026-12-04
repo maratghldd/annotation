@@ -2,63 +2,66 @@
   ПОДГОТОВКА ФЛЕШКИ ДЛЯ ОФЛАЙН-КОМПЬЮТЕРА
 ================================================================================
 
-ШАГ 1: Запусти этот скрипт (на ПК с интернетом):
-   
-   prepare_flash_drive.bat
+ШАГ 1. На компьютере с интернетом:
 
-   Он автоматически создаст папку FLASH_DRIVE_READY со всеми файлами.
-
---------------------------------------------------------------------------------
-
-ШАГ 2: Скопируй на флешку:
-
-   ✅ Папка FLASH_DRIVE_READY (всё содержимое)
-   
-   ✅ Установщик Docker Desktop
-      Скачать: https://www.docker.com/products/docker-desktop/
-   
-   ✅ Установщик Ollama
-      Скачать: https://ollama.com/download
+   1. Установите Docker Desktop.
+   2. Запустите:  prepare_flash_drive.bat
+      Скрипт соберёт образ, сохранит его в annotator.tar и подготовит
+      папку FLASH_DRIVE_READY.
+   3. Скачайте установщики:
+      - Docker Desktop: https://www.docker.com/products/docker-desktop/
+      - Ollama:         https://ollama.com/download
+   4. Скачайте модели, например:
+         ollama pull qwen2.5:7b
+         ollama pull llama3.1:8b
+      Скрипт скопирует их в FLASH_DRIVE_READY\ollama_models.
 
 --------------------------------------------------------------------------------
 
-ШАГ 3: На офлайн-компьютере:
+ШАГ 2. Скопируйте на флешку:
 
-   1. Установи Docker Desktop → перезагрузи ПК
-   2. Установи Ollama
-   3. Скопируй папку ollama_models в C:\Users\Имя\.ollama\models\
-   4. Скопируй файлы из папки project в любую папку
-   5. Запусти run_offline.bat
-   6. Открой браузер: http://localhost:8000
+   - папку FLASH_DRIVE_READY целиком;
+   - установщик Docker Desktop;
+   - установщик Ollama.
 
 --------------------------------------------------------------------------------
 
-ЧТО БУДЕТ НА ФЛЕШКЕ:
+ШАГ 3. На офлайн-компьютере:
 
-📁 FLASH_DRIVE_READY/
-├── 📁 project/
-│   ├── annotator.tar         (Docker-образ с проектом)
-│   ├── docker-compose.yml    (конфигурация запуска)
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   ├── config_local.py
-│   ├── DEPLOYMENT.md         (полная инструкция)
-│   └── QUICK_START.md        (быстрая инструкция)
-│
-├── 📁 ollama_models/         (твои скачанные модели)
-│   ├── blobs/
-│   └── manifests/
-│
-└── СКОПИРУЙ_НА_ФЛЕШКУ.txt    (этот файл)
+   1. Установите Docker Desktop, перезагрузите компьютер.
+   2. Установите Ollama.
+   3. Скопируйте папку ollama_models в:
+         C:\Users\<Имя>\.ollama\models
+   4. Скопируйте файлы проекта в любую папку, например C:\Аннотатор.
+   5. Запустите run_offline.bat.
+   6. Откройте браузер: http://localhost:8000
 
 --------------------------------------------------------------------------------
 
-ЕСЛИ НЕТ DOCKER:
+ЧТО ЛЕЖИТ НА ФЛЕШКЕ:
 
-   Можно запустить проект без Docker:
-   
-   1. Установи Python 3.11
-   2. pip install -r requirements.txt
-   3. python run.py
+   FLASH_DRIVE_READY/
+   ├── annotator.tar          Docker-образ приложения
+   ├── docker-compose.yml
+   ├── Dockerfile
+   ├── requirements.txt
+   ├── app.py, config.py, run.py
+   ├── core/, prompts/, templates/, static/
+   ├── run_offline.bat        запуск на офлайн-компьютере
+   ├── DEPLOYMENT.md          подробная инструкция
+   ├── QUICK_START.md
+   └── ollama_models/        модели Ollama
+
+--------------------------------------------------------------------------------
+
+ЕСЛИ DOCKER НЕ НУЖЕН:
+
+   Приложение можно запустить напрямую через Python:
+
+   1. Установите Python 3.11+ (python.org).
+   2. Выполните:  python -m pip install -r requirements.txt
+   3. Запустите:  python run.py
+
+   Подробности — в DEPLOYMENT.md.
 
 ================================================================================

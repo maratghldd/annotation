@@ -1,1031 +1,907 @@
-"""FastAPI web application for document analysis."""
+"""Веб-приложение «Аннотатор документов».
+
+Только локальная Ollama. Задачи выполняются в одном фоновом потоке,
+интерфейс опрашивает статус и получает новые строки журнала.
+"""
+from __future__ import annotations
+
+import csv
 import io
+import logging
 import os
-import sys
+import re
+import shutil
 import uuid
-import asyncio
-import time
-import json
-import signal
-import threading
-import requests
-from pathlib import Path
-from typing import Dict, List, Optional
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import List, Optional, Tuple
+from urllib.parse import urlparse
 
-# Читаем режим из переменной окружения (устанавливается в run.py)
-import json
-import signal
-
-OLLAMA_MODE = os.environ.get("OLLAMA_MODE", "remote")
-MODE_CONFIG_FILE = "mode_config.json"
-
-if OLLAMA_MODE == "local":
-    from config_local import ollama_local_config as ollama_config
-    # Для локального режима используем значения по умолчанию
-    class _pipeline_config_defaults:
-        enable_translation = True
-        enable_annotation = True
-        enable_review = True
-        max_annotation_chars = 1000
-        max_review_iterations = 2
-    pipeline_config = _pipeline_config_defaults()
-else:
-    from config import ollama_config, pipeline_config
-
-# Теперь импортируем core
-from fastapi import FastAPI, BackgroundTasks, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, Form
-from fastapi.responses import FileResponse, StreamingResponse, Response
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from fastapi import Request
-from pydantic import BaseModel, field_validator
-from core import DocumentAnalyzer, AnalysisResult, OllamaClient, OllamaModelConfig, PipelineConfig
+from pydantic import BaseModel, Field, field_validator
 
+from config import APP_NAME, APP_VERSION, settings
+from core import (
+    SUPPORTED_EXTENSIONS,
+    TERMINAL_STATUSES,
+    DocumentAnalyzer,
+    ModelSet,
+    NullReporter,
+    OllamaClient,
+    OllamaError,
+    OllamaUnavailable,
+    PipelineOptions,
+    PromptError,
+    PromptStore,
+    TaskRunner,
+    TaskStore,
+    run_file_job,
+    run_folder_job,
+    write_report,
+)
+from core.processing import DocumentProcessor
+from core.prompts import PROMPT_NAMES
+from core.tasks import Task
 
-# In-memory task storage
-tasks: Dict[str, dict] = {}
-task_logs: Dict[str, List[str]] = {}
-task_results: Dict[str, List[dict]] = {}
-output_dirs: Dict[str, Path] = {}
-source_folders: Dict[str, str] = {}
-task_cancelled: Dict[str, bool] = {}
-task_created_files: Dict[str, List[Path]] = {}  # files created per task for cleanup
-UPLOAD_DIR = Path("uploads")
-UPLOAD_DIR.mkdir(exist_ok=True)
+logging.basicConfig(
+    level=getattr(logging, settings.log_level, logging.INFO),
+    format="%(asctime)s  %(levelname)-7s %(name)s: %(message)s",
+)
+logger = logging.getLogger("annotator")
 
-
-def get_log_callback(task_id: str):
-    def log(msg: str):
-        if task_id not in task_logs:
-            task_logs[task_id] = []
-        task_logs[task_id].append(msg)
-    return log
-
-
-def run_folder_analysis_task(
-    task_id: str, 
-    source: str, 
-    output: str,
-    translate_model: Optional[str] = None,
-    annotate_model: Optional[str] = None,
-    review_model: Optional[str] = None,
-    enable_translation: Optional[bool] = None,
-    enable_annotation: Optional[bool] = None,
-    enable_review: Optional[bool] = None,
-    max_annotation_chars: Optional[int] = None,
-    max_review_iterations: Optional[int] = None,
-    mode: str = "remote"
-):
-    task_created_files[task_id] = []
-    try:
-        tasks[task_id]["status"] = "running"
-        output_path = Path(output)
-        output_path.mkdir(parents=True, exist_ok=True)
-        output_dirs[task_id] = output_path
-        source_folders[task_id] = source
-
-        def cancel_check():
-            return task_cancelled.get(task_id, False)
-
-        # --- ВЫБОР КОНФИГУРАЦИИ ПО РЕЖИМУ ---
-        if mode == "local":
-            from config_local import ollama_local_config, local_pipeline_config
-            from core.ollama_local import OllamaLocalClient
-            current_ollama_config = ollama_local_config
-            current_pipeline_defaults = local_pipeline_config
-            ClientClass = OllamaLocalClient
-            log_callback = get_log_callback(task_id)
-            log_callback(f"\n🔌 Режим: LOCAL (локальная Ollama)")
-        else:
-            from config import ollama_config, pipeline_config
-            from core.ollama_models import OllamaClient
-            current_ollama_config = ollama_config
-            current_pipeline_defaults = pipeline_config
-            ClientClass = OllamaClient
-            log_callback = get_log_callback(task_id)
-            log_callback(f"\n🔌 Режим: REMOTE (удаленная Ollama)")
-        # ------------------------------------
-
-        # Загружаем модели в оперативную память перед началом
-        log_callback("\n🔄 Загрузка моделей в оперативную память...")
-        
-        # Собираем уникальные модели для загрузки (чтобы не грузить одну модель 3 раза)
-        models_to_load = set()
-        if enable_translation if enable_translation is not None else current_pipeline_defaults.enable_translation:
-            models_to_load.add(translate_model)
-        if enable_annotation if enable_annotation is not None else current_pipeline_defaults.enable_annotation:
-            models_to_load.add(annotate_model)
-        if enable_review if enable_review is not None else current_pipeline_defaults.enable_review:
-            models_to_load.add(review_model)
-        
-        # Загружаем каждую уникальную модель только один раз
-        for model_name in models_to_load:
-            if model_name:
-                try:
-                    log_callback(f"   - Загрузка модели: {model_name}...")
-                    
-                    # Отправляем запрос к модели, чтобы она загрузилась в память
-                    payload = {
-                        "model": model_name,
-                        "prompt": "test",
-                        "stream": False,
-                        "keep_alive": -1  # Не выгружать из памяти
-                    }
-                    
-                    # Увеличиваем таймаут для больших моделей (122B)
-                    response = requests.post(
-                        f"{current_ollama_config.base_url}/api/generate",
-                        json=payload,
-                        verify=current_ollama_config.verify_ssl,
-                        timeout=(10, 1800)  # 30 минут на генерацию для больших моделей
-                    )
-                    response.raise_for_status()
-                    
-                    log_callback(f"   ✅ Модель {model_name} загружена в оперативную память")
-                    
-                    # Пауза чтобы модель стабилизировалась
-                    time.sleep(2)
-                    
-                except Exception as e:
-                    log_callback(f"   ⚠️ Ошибка загрузки модели {model_name}: {e}")
-
-        # Настройка конфигурации моделей (все модели обязательны)
-        model_config = OllamaModelConfig(
-            translate_model=translate_model,
-            annotate_model=annotate_model,
-            review_model=review_model
-        )
-        
-        # Настройка pipeline с новыми параметрами
-        pipe_config = PipelineConfig(
-            enable_translation=enable_translation if enable_translation is not None else current_pipeline_defaults.enable_translation,
-            enable_annotation=enable_annotation if enable_annotation is not None else current_pipeline_defaults.enable_annotation,
-            enable_review=enable_review if enable_review is not None else current_pipeline_defaults.enable_review,
-            max_annotation_chars=max_annotation_chars if max_annotation_chars is not None else current_pipeline_defaults.max_annotation_chars,
-            max_review_iterations=max_review_iterations if max_review_iterations is not None else current_pipeline_defaults.max_review_iterations
-        )
-
-        ollama_client = ClientClass(
-            base_url=current_ollama_config.base_url,
-            config=model_config,
-            pipeline_config=pipe_config  # Передаём конфигурацию pipeline
-        )
-
-        analyzer = DocumentAnalyzer(
-            ollama_client=ollama_client,
-            log_callback=log_callback,
-            cancel_check=cancel_check,
-            config=pipe_config
-        )
-        results, created_files = analyzer.analyze_folder(source, output_path)
-        task_created_files[task_id] = created_files
-
-        if task_cancelled.get(task_id, False):
-            _cleanup_task_files(task_id)
-            tasks[task_id]["status"] = "cancelled"
-            task_results[task_id] = []
-            log_callback("\nОстановлено. Созданные файлы удалены.")
-            return
-
-        task_results[task_id] = [
-            {
-                "file_name": r.file_name, 
-                "original_name": r.original_name, 
-                "title": r.title, 
-                "status": r.status, 
-                "file_path": r.file_path,
-                "review_status": r.review_status,
-                "review_report": r.review_report,
-                "relative_path": r.relative_path  # Относительный путь к файлу
-            }
-            for r in results
-        ]
-        tasks[task_id]["status"] = "completed"
-        log_callback("\nРабота завершена")
-
-        report_file = output_path / "результаты_анализа.txt"
-        _save_results(results, report_file, source)
-    except Exception as e:
-        if task_cancelled.get(task_id, False):
-            _cleanup_task_files(task_id)
-            tasks[task_id]["status"] = "cancelled"
-            log_callback("\nОстановлено. Созданные файлы удалены.")
-        else:
-            tasks[task_id]["status"] = "failed"
-            task_results[task_id] = []
-            get_log_callback(task_id)(f"\nОшибка: {str(e)}")
-
-
-def _cleanup_task_files(task_id: str):
-    """Delete files created during the task."""
-    for fp in task_created_files.get(task_id, []):
-        try:
-            p = Path(fp) if not isinstance(fp, Path) else fp
-            if p and p.exists() and p.is_file():
-                p.unlink()
-        except Exception:
-            pass
-    if task_id in output_dirs:
-        report_file = output_dirs[task_id] / "результаты_анализа.txt"
-        if report_file.exists():
-            try:
-                report_file.unlink()
-            except Exception:
-                pass
-
-
-def _save_results(results, output_file: Path, source_folder: str):
-    """Сохранить результаты аннотирования в текстовый файл."""
-    from core import AnalysisResult
-    with open(output_file, "w", encoding="utf-8") as f:
-        f.write("РЕЗУЛЬТАТЫ АННОТИРОВАНИЯ ДОКУМЕНТОВ\n")
-        f.write(f"Источник: {source_folder}\n")
-        f.write("=" * 60 + "\n\n")
-        for i, r in enumerate(results, 1):
-            f.write(f"[{i}] {r.original_name}\n   Аннотация: {r.title}\n" + "-"*40 + "\n")
-
-
-def run_single_file_task(
-    task_id: str, 
-    file_path: Path, 
-    output_dir: Path,
-    translate_model: str,
-    annotate_model: str,
-    review_model: str,
-    max_annotation_chars: Optional[int] = None,
-    max_review_iterations: Optional[int] = None,
-    mode: str = "remote"
-):
-    try:
-        tasks[task_id]["status"] = "running"
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_dirs[task_id] = output_dir
-        source_folders[task_id] = str(file_path.parent)
-
-        # --- ВЫБОР КОНФИГУРАЦИИ ПО РЕЖИМУ ---
-        if mode == "local":
-            from config_local import ollama_local_config, local_pipeline_config
-            from core.ollama_local import OllamaLocalClient
-            current_ollama_config = ollama_local_config
-            current_pipeline_defaults = local_pipeline_config
-            ClientClass = OllamaLocalClient
-        else:
-            from config import ollama_config, pipeline_config
-            from core.ollama_models import OllamaClient
-            current_ollama_config = ollama_config
-            current_pipeline_defaults = pipeline_config
-            ClientClass = OllamaClient
-        # ------------------------------------
-
-        # Настройка конфигурации моделей (все модели обязательны)
-        model_config = OllamaModelConfig(
-            translate_model=translate_model,
-            annotate_model=annotate_model,
-            review_model=review_model
-        )
-        
-        # Создаём конфигурацию pipeline с переданными параметрами
-        pipe_config = PipelineConfig(
-            enable_translation=True,
-            enable_annotation=True,
-            enable_review=True,
-            max_annotation_chars=max_annotation_chars if max_annotation_chars is not None else current_pipeline_defaults.max_annotation_chars,
-            max_review_iterations=max_review_iterations if max_review_iterations is not None else current_pipeline_defaults.max_review_iterations
-        )
-
-        # Используем конфигурацию pipeline с переданными параметрами
-        ollama_client = ClientClass(
-            base_url=current_ollama_config.base_url,
-            config=model_config,
-            pipeline_config=pipe_config
-        )
-
-        analyzer = DocumentAnalyzer(
-            ollama_client=ollama_client,
-            log_callback=get_log_callback(task_id),
-            config=pipe_config
-        )
-        result = analyzer.analyze_single_file(file_path, output_dir, file_path.parent)
-
-        task_results[task_id] = [{
-            "file_name": result.file_name,
-            "original_name": result.original_name,
-            "title": result.title,
-            "status": result.status,
-            "file_path": result.file_path,
-            "review_status": result.review_status,
-            "review_report": result.review_report,
-            "relative_path": result.relative_path
-        }]
-        tasks[task_id]["status"] = "completed"
-        get_log_callback(task_id)("\nАнализ завершён")
-    except Exception as e:
-        tasks[task_id]["status"] = "failed"
-        task_results[task_id] = []
-        get_log_callback(task_id)(f"\nОшибка: {str(e)}")
+settings.ensure_dirs()
+store = TaskStore(settings.uploads_dir, ttl_seconds=settings.task_ttl_hours * 3600)
+runner = TaskRunner(store)
+prompts = PromptStore(settings.prompts_dir, settings.prompt_overrides_dir)
+templates = Jinja2Templates(directory=str(settings.templates_dir))
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    UPLOAD_DIR.mkdir(exist_ok=True)
-    yield
-    # Cleanup old uploads
-    for f in UPLOAD_DIR.glob("*"):
-        try:
-            if f.is_file():
-                f.unlink()
-        except Exception:
-            pass
+async def lifespan(_: FastAPI):
+    settings.ensure_dirs()
+    store.cleanup_uploads()
+    runner.start()
+    logger.info("Сервер запущен. Ollama: %s", settings.ollama_url)
+    try:
+        yield
+    finally:
+        runner.stop()
+        logger.info("Сервер остановлен.")
 
 
-app = FastAPI(title="Документ-анализатор", lifespan=lifespan)
-
-# Static and templates
-app.mount("/static", StaticFiles(directory="static"), name="static")
-templates = Jinja2Templates(directory="templates")
+app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(settings.static_dir)), name="static")
 
 
-# --- API ---
+# ------------------------------------------------------------------ защита
 
-class AnalyzeFolderRequest(BaseModel):
-    source_folder: str
-    output_folder: str
-    translate_model: str
-    annotate_model: str
-    review_model: str
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
+_ALLOWED_HOSTS = _LOCAL_HOSTS | {
+    host.strip().lower()
+    for host in os.environ.get("ALLOWED_HOSTS", "").split(",")
+    if host.strip()
+}
+
+
+@app.middleware("http")
+async def guard_local_requests(request: Request, call_next):
+    """Не пускаем чужие Host/Origin: защита от DNS rebinding и CSRF."""
+    host = (request.url.hostname or "").lower()
+    if host not in _ALLOWED_HOSTS:
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Недопустимый Host. Сервер принимает только локальные запросы."},
+        )
+
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        if origin:
+            origin_host = (urlparse(origin).hostname or "").lower()
+            if origin_host not in _ALLOWED_HOSTS:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Запрос с чужого Origin отклонён."},
+                )
+
+    return await call_next(request)
+
+
+# --------------------------------------------------------------------- модели
+
+
+class ModelsPayload(BaseModel):
+    translate_model: str = Field(..., min_length=1, max_length=200)
+    annotate_model: str = Field(..., min_length=1, max_length=200)
+    review_model: str = Field(..., min_length=1, max_length=200)
+
+    @field_validator("translate_model", "annotate_model", "review_model")
+    @classmethod
+    def _strip_model(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("Выберите модель для каждого этапа")
+        return value
+
+
+class PipelinePayload(BaseModel):
     enable_translation: Optional[bool] = None
-    enable_annotation: Optional[bool] = None
     enable_review: Optional[bool] = None
-    max_annotation_chars: Optional[int] = None
-    max_review_iterations: Optional[int] = None
-    mode: Optional[str] = "remote"
+    max_annotation_chars: Optional[int] = Field(default=None, ge=200, le=4000)
+    max_review_iterations: Optional[int] = Field(default=None, ge=1, le=5)
+    chunk_chars: Optional[int] = Field(default=None, ge=1000, le=20000)
+    max_chunks: Optional[int] = Field(default=None, ge=1, le=200)
 
-    @field_validator('translate_model', 'annotate_model', 'review_model')
+
+class FolderTaskPayload(ModelsPayload, PipelinePayload):
+    source_folder: str = Field(..., min_length=1, max_length=1000)
+    output_folder: str = Field(..., min_length=1, max_length=1000)
+
+    @field_validator("source_folder", "output_folder")
     @classmethod
-    def validate_model_not_empty(cls, v: str) -> str:
-        if not v or not v.strip():
-            raise ValueError('Модель обязательна для выбора')
-        return v.strip()
+    def _clean_path(cls, value: str) -> str:
+        value = (value or "").strip().strip('"').strip("'").strip()
+        if not value:
+            raise ValueError("Укажите путь к папке")
+        return value
 
 
-class AnalyzeFileRequest(BaseModel):
-    file_name: str
-    translate_model: str
-    annotate_model: str
-    review_model: str
-
-    @field_validator('translate_model', 'annotate_model', 'review_model')
-    @classmethod
-    def validate_model_not_empty(cls, v: str) -> str:
-        if not v or not v.strip():
-            raise ValueError('Модель обязательна для выбора')
-        return v.strip()
-
-
-class UpdateTitleRequest(BaseModel):
-    task_id: str
-    file_name: str
-    new_title: str
-
-
-class RegenerateRequest(BaseModel):
-    task_id: str
-    file_name: str
-    translate_model: str
-    annotate_model: str
-    review_model: str
-    mode: Optional[str] = "remote"
-
-    @field_validator('translate_model', 'annotate_model', 'review_model')
-    @classmethod
-    def validate_model_not_empty(cls, v: str) -> str:
-        if not v or not v.strip():
-            raise ValueError('Модель обязательна для выбора')
-        return v.strip()
-
-
-class CancelTaskRequest(BaseModel):
-    task_id: str
-
-
-class SavePromptsRequest(BaseModel):
-    """Запрос для сохранения промтов."""
-    prompts: Optional[dict] = None
-    config: Optional[dict] = None
-
-
-class ChangeModeRequest(BaseModel):
-    """Запрос для смены режима Ollama."""
-    mode: str  # "local" или "remote"
-
-
-class GetModelsRequest(BaseModel):
-    """Запрос для получения доступных моделей."""
+class ReprocessPayload(ModelsPayload, PipelinePayload):
     pass
 
 
-def sanitize_filename(name: str) -> str:
-    """Prevent path traversal."""
-    return os.path.basename(name)
+class TitlePayload(BaseModel):
+    title: str = Field(..., min_length=1, max_length=4000)
+
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("Аннотация не может быть пустой")
+        return value
 
 
-@app.get("/")
-async def index(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request})
+class PromptPayload(BaseModel):
+    content: str = Field(..., min_length=1, max_length=20000)
 
 
-@app.post("/api/analyze-folder")
-async def analyze_folder(req: AnalyzeFolderRequest, background_tasks: BackgroundTasks):
-    source = req.source_folder.strip().strip('"\'')
-    output = req.output_folder.strip().strip('"\'')
-    if not os.path.exists(source):
-        raise HTTPException(status_code=400, detail="Исходная папка не найдена")
-    output_path = Path(output)
-    output_path.mkdir(parents=True, exist_ok=True)
+# ------------------------------------------------------------------ утилиты
 
-    task_id = str(uuid.uuid4())
-    tasks[task_id] = {"status": "pending", "progress": 0}
-    task_logs[task_id] = []
-    task_results[task_id] = []
 
-    background_tasks.add_task(
-        run_folder_analysis_task,
-        task_id, source, output,
-        req.translate_model, req.annotate_model, req.review_model,
-        req.enable_translation, req.enable_annotation, req.enable_review,
-        req.max_annotation_chars, req.max_review_iterations,
-        req.mode
+def _client(quick: bool = False) -> OllamaClient:
+    return OllamaClient(
+        base_url=settings.ollama_url,
+        connect_timeout=2 if quick else settings.connect_timeout,
+        read_timeout=5 if quick else settings.read_timeout,
+        keep_alive=settings.keep_alive,
     )
-    return {"task_id": task_id, "status": "pending"}
 
 
-@app.post("/api/analyze-file")
-async def analyze_file(
-    background_tasks: BackgroundTasks,
-    file: UploadFile = Form(...),
-    translate_model: Optional[str] = Form(None),
-    annotate_model: Optional[str] = Form(None),
-    review_model: Optional[str] = Form(None),
-    mode: Optional[str] = Form("remote"),
-    max_annotation_chars: Optional[int] = Form(None),
-    max_review_iterations: Optional[int] = Form(None)
-):
-    allowed = {".docx", ".doc", ".pdf"}
-    ext = Path(file.filename or "").suffix.lower()
-    if ext not in allowed:
-        raise HTTPException(status_code=400, detail=f"Формат {ext} не поддерживается. Допустимы: .docx, .doc, .pdf")
-
-    # Save uploaded file to temp location
-    task_id = str(uuid.uuid4())
-    task_dir = UPLOAD_DIR / task_id
-    task_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = sanitize_filename(file.filename or "document")
-    file_path = task_dir / safe_name
-
-    content = await file.read()
-    with open(file_path, "wb") as f:
-        f.write(content)
-
-    tasks[task_id] = {"status": "pending"}
-    task_logs[task_id] = []
-    task_results[task_id] = []
-
-    output_dir = task_dir / "output"
-    background_tasks.add_task(
-        run_single_file_task,
-        task_id, file_path, output_dir,
-        translate_model, annotate_model, review_model,
-        max_annotation_chars, max_review_iterations,
-        mode
+def _options(payload: PipelinePayload) -> PipelineOptions:
+    return PipelineOptions(
+        enable_translation=(
+            settings.enable_translation
+            if payload.enable_translation is None
+            else payload.enable_translation
+        ),
+        enable_review=(
+            settings.enable_review if payload.enable_review is None else payload.enable_review
+        ),
+        max_annotation_chars=payload.max_annotation_chars or settings.max_annotation_chars,
+        max_review_iterations=(
+            payload.max_review_iterations or settings.max_review_iterations
+        ),
+        chunk_chars=payload.chunk_chars or settings.chunk_chars,
+        max_chunks=payload.max_chunks or settings.max_chunks,
     )
-    return {"task_id": task_id, "status": "pending"}
 
 
-@app.post("/api/cancel-task")
-async def cancel_task(req: CancelTaskRequest):
-    """Cancel a running folder analysis task."""
-    task_id = req.task_id
-    if not task_id or task_id not in tasks:
-        raise HTTPException(status_code=404, detail="Задача не найдена")
-    task_cancelled[task_id] = True
-    tasks[task_id]["status"] = "cancelled"  # Сразу меняем статус
-    return {"ok": True, "status": "cancelled"}
-
-
-@app.get("/api/models")
-async def get_available_models():
-    """Получить список доступных моделей из Ollama."""
+def _models_from(payload: ModelsPayload) -> ModelSet:
     try:
-        # Читаем текущий режим из файла конфигурации
-        current_mode = "remote"  # по умолчанию
-        try:
-            with open(MODE_CONFIG_FILE, "r", encoding="utf-8") as f:
-                config = json.load(f)
-                current_mode = config.get("ollama_mode", "remote")
-        except FileNotFoundError:
-            pass  # Файла нет, используем default
-        except Exception as e:
-            print(f"[API/MODELS] Ошибка чтения режима: {e}")
-        
-        print(f"\n📥 [API/MODELS] Запрос моделей, режим: {current_mode.upper()}")
-        
-        # Определяем конфигурацию в зависимости от режима
-        if current_mode == "local":
-            from config_local import ollama_local_config, local_pipeline_config
-            current_config = ollama_local_config
-            current_pipe_config = local_pipeline_config
-            from core.ollama_local import OllamaLocalClient
-            ClientClass = OllamaLocalClient
-            print(f"   Используем конфиг: local ({current_config.base_url})")
-        else:
-            from config import ollama_config, pipeline_config
-            current_config = ollama_config
-            current_pipe_config = pipeline_config
-            from core.ollama_models import OllamaClient
-            ClientClass = OllamaClient
-            print(f"   Используем конфиг: remote ({current_config.base_url})")
-        
-        # Создаём клиент
-        from core import OllamaModelConfig
-        model_config = OllamaModelConfig(
-            translate_model="test",
-            annotate_model="test",
-            review_model="test"
+        return ModelSet(
+            translate=payload.translate_model,
+            annotate=payload.annotate_model,
+            review=payload.review_model,
         )
-        
-        ollama = ClientClass(
-            base_url=current_config.base_url,
-            config=model_config,
-            pipeline_config=current_pipe_config
-        )
-
-        # Получаем ВСЕ скачанные модели (это быстро)
-        available = ollama.get_available_models()
-        print(f"   Найдено моделей: {len(available)}")
-        
-        # Получаем активные модели (может быть медленно или недоступно)
-        try:
-            active = ollama.get_active_models()
-        except Exception as e:
-            print(f"[API/MODELS] Не удалось получить active_models: {e}")
-            active = []
-
-        return {
-            "available_models": available,
-            "active_models": active,
-            "base_url": current_config.base_url,
-            "current_mode": current_mode,
-            "pipeline_config": {
-                "enable_translation": current_pipe_config.enable_translation,
-                "enable_annotation": current_pipe_config.enable_annotation,
-                "enable_review": current_pipe_config.enable_review,
-            }
-        }
-    except Exception as e:
-        print(f"❌ Ошибка в /api/models: {e}")
-        import traceback
-        traceback.print_exc()
-        return {
-            "available_models": [],
-            "active_models": [],
-            "base_url": "http://localhost:11434",
-            "current_mode": "remote",
-            "pipeline_config": {},
-            "error": str(e)
-        }
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@app.post("/api/load-model")
-async def load_model(req: GetModelsRequest):
-    """Загрузить модель в оперативную память."""
-    model_name = req.model_dump().get('model_name', '')
-    if not model_name:
-        raise HTTPException(status_code=400, detail="Имя модели не указано")
-    
+def _ensure_models_available(models: ModelSet) -> None:
+    client = _client()
     try:
-        ollama = OllamaClient()
-        # Отправляем запрос к модели, чтобы она загрузилась
-        payload = {
-            "model": model_name,
-            "prompt": "test",
-            "stream": False,
-            "keep_alive": -1  # Не выгружать из памяти
-        }
-        response = requests.post(
-            f"{ollama_config.base_url}/api/generate",
-            json=payload,
-            verify=ollama_config.verify_ssl,
-            timeout=(10, 600)
+        available = {model.name for model in client.list_models()}
+    except OllamaUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except OllamaError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+
+    missing = [name for name in models.unique() if name not in available]
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Модели не найдены в Ollama: "
+                + ", ".join(missing)
+                + ". Обновите список моделей или скачайте их командой ollama pull."
+            ),
         )
-        response.raise_for_status()
-        return {"ok": True, "message": f"Модель {model_name} загружена в оперативную память"}
-    except Exception as e:
-        print(f"Ошибка загрузки модели {model_name}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/api/test-connection")
-async def test_connection():
-    """Проверить подключение к Ollama."""
-    ollama = OllamaClient()
-    connected = ollama.check_connection()
+def _resolve_folder(raw_path: str, label: str) -> Path:
+    path = Path(raw_path).expanduser()
+    try:
+        path = path.resolve()
+    except OSError as error:
+        raise HTTPException(status_code=400, detail=f"{label}: {error}") from error
+    return path
+
+
+def _validate_folder_paths(payload: FolderTaskPayload) -> Tuple[Path, Path]:
+    source = _resolve_folder(payload.source_folder, "Исходная папка")
+    if not source.is_dir():
+        raise HTTPException(status_code=400, detail=f"Исходная папка не найдена: {source}")
+
+    output = _resolve_folder(payload.output_folder, "Папка результатов")
+    if output == source or source in output.parents:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Папка результатов не должна находиться внутри исходной папки: "
+                "иначе созданные .docx попадут в следующую обработку."
+            ),
+        )
+    if output.exists() and not output.is_dir():
+        raise HTTPException(status_code=400, detail="Путь результатов занят файлом.")
+    return source, output
+
+
+def _safe_filename(raw_name: Optional[str]) -> str:
+    name = Path(raw_name or "").name.strip()
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    if not name:
+        return "document"
+    # Зарезервированные имена Windows (CON, PRN, NUL, COM1…).
+    stem = Path(name).stem.upper()
+    reserved = {"CON", "PRN", "AUX", "NUL"} | {
+        f"{prefix}{index}" for prefix in ("COM", "LPT") for index in range(1, 10)
+    }
+    if stem in reserved:
+        name = "_" + name
+    if len(name) > 180:
+        stem = Path(name).stem[:150]
+        name = stem + Path(name).suffix
+    return name
+
+
+def _result_path(task: Task, result: dict) -> Path:
+    raw_path = (result.get("output_path") or "").strip()
+    if not raw_path:
+        raise HTTPException(status_code=404, detail="У результата нет файла.")
+    path = Path(raw_path)
+    try:
+        resolved = path.resolve()
+    except OSError as error:
+        raise HTTPException(status_code=404, detail=f"Файл результата недоступен: {error}") from error
+
+    root = Path(task.output_dir).resolve()
+    if resolved != root and root not in resolved.parents:
+        logger.warning("Запрошен файл вне папки задачи: %s", resolved)
+        raise HTTPException(status_code=403, detail="Файл находится вне папки результатов.")
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail="Файл результата не найден.")
+    return resolved
+
+
+def _get_task(task_id: str) -> Task:
+    task = store.get(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Задача не найдена.")
+    return task
+
+
+def _get_result(task_id: str, result_id: str) -> Tuple[Task, dict]:
+    task = _get_task(task_id)
+    result = store.get_result(task_id, result_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Результат не найден.")
+    return task, result
+
+
+def _clamp(value: Optional[int], default: int, minimum: int, maximum: int) -> int:
+    if value is None:
+        return default
+    return max(minimum, min(maximum, int(value)))
+
+
+def _default_browse_root() -> Path:
+    if Path.home().is_dir():
+        return Path.home()
+    return Path.cwd()
+
+
+def _media_type_for(path: Path) -> str:
     return {
-        "connected": connected,
-        "base_url": ollama_config.base_url
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".pdf": "application/pdf",
+        ".doc": "application/msword",
+    }.get(path.suffix.lower(), "application/octet-stream")
+
+
+# ------------------------------------------------------------------ страницы
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index(request: Request):
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        {"app_name": APP_NAME, "version": APP_VERSION},
+    )
+
+
+@app.get("/api/health")
+def health():
+    client = _client(quick=True)
+    return {
+        "ok": True,
+        "ollama": client.is_available(),
+        "ollama_url": settings.ollama_url,
+        "version": APP_VERSION,
     }
 
 
-@app.get("/api/status/{task_id}")
-async def get_status(task_id: str):
-    if task_id not in tasks:
-        raise HTTPException(status_code=404, detail="Задача не найдена")
-    return {"task_id": task_id, "status": tasks[task_id]["status"]}
+@app.get("/api/config")
+def get_config():
+    return {
+        "app_name": APP_NAME,
+        "version": APP_VERSION,
+        "ollama_url": settings.ollama_url,
+        "supported_extensions": list(SUPPORTED_EXTENSIONS),
+        "max_upload_mb": settings.max_upload_mb,
+        "defaults": {
+            "enable_translation": settings.enable_translation,
+            "enable_review": settings.enable_review,
+            "max_annotation_chars": settings.max_annotation_chars,
+            "max_review_iterations": settings.max_review_iterations,
+            "chunk_chars": settings.chunk_chars,
+            "max_chunks": settings.max_chunks,
+        },
+        "limits": {
+            "max_annotation_chars": [200, 4000],
+            "max_review_iterations": [1, 5],
+            "chunk_chars": [1000, 20000],
+            "max_chunks": [1, 200],
+        },
+    }
+
+
+@app.get("/api/models")
+def list_models():
+    client = _client()
+    try:
+        models = client.list_models()
+    except OllamaUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except OllamaError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return {
+        "ollama_url": settings.ollama_url,
+        "models": [model.to_dict() for model in models],
+        "loaded": [model.name for model in models if model.loaded],
+    }
+
+
+# --------------------------------------------------------------------- задачи
+
+
+@app.post("/api/tasks/folder", status_code=202)
+def create_folder_task(payload: FolderTaskPayload):
+    models = _models_from(payload)
+    options = _options(payload)
+    source, output = _validate_folder_paths(payload)
+    _ensure_models_available(models)
+
+    try:
+        output.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise HTTPException(
+            status_code=400, detail=f"Не удалось создать папку результатов: {error}"
+        ) from error
+
+    task = store.create("folder", str(source), output)
+    runner.submit(
+        task.id,
+        lambda task_id=task.id: run_folder_job(
+            store, task_id, settings, prompts, models, options
+        ),
+    )
+    logger.info("Задача %s: папка %s → %s", task.id, source, output)
+    return store.snapshot(task)
+
+
+@app.post("/api/tasks/file", status_code=202)
+async def create_file_task(
+    file: UploadFile = File(...),
+    translate_model: str = Form(...),
+    annotate_model: str = Form(...),
+    review_model: str = Form(...),
+    enable_translation: Optional[bool] = Form(None),
+    enable_review: Optional[bool] = Form(None),
+    max_annotation_chars: Optional[int] = Form(None),
+    max_review_iterations: Optional[int] = Form(None),
+    chunk_chars: Optional[int] = Form(None),
+    max_chunks: Optional[int] = Form(None),
+):
+    try:
+        models = ModelSet(
+            translate=(translate_model or "").strip(),
+            annotate=(annotate_model or "").strip(),
+            review=(review_model or "").strip(),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    options = PipelineOptions(
+        enable_translation=(
+            settings.enable_translation
+            if enable_translation is None
+            else enable_translation
+        ),
+        enable_review=settings.enable_review if enable_review is None else enable_review,
+        max_annotation_chars=_clamp(
+            max_annotation_chars, settings.max_annotation_chars, 200, 4000
+        ),
+        max_review_iterations=_clamp(
+            max_review_iterations, settings.max_review_iterations, 1, 5
+        ),
+        chunk_chars=_clamp(chunk_chars, settings.chunk_chars, 1000, 20000),
+        max_chunks=_clamp(max_chunks, settings.max_chunks, 1, 200),
+    )
+
+    original_name = _safe_filename(file.filename)
+    suffix = Path(original_name).suffix.lower()
+    if suffix not in SUPPORTED_EXTENSIONS:
+        raise HTTPException(
+            status_code=415,
+            detail="Поддерживаются только .docx, .doc и .pdf.",
+        )
+
+    _ensure_models_available(models)
+
+    task_id = uuid.uuid4().hex
+    task_dir = settings.uploads_dir / task_id
+    task_dir.mkdir(parents=True, exist_ok=True)
+    destination = task_dir / original_name
+    limit_bytes = settings.max_upload_mb * 1024 * 1024
+
+    try:
+        total = 0
+        with destination.open("wb") as handle:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Файл больше {settings.max_upload_mb} МБ.",
+                    )
+                handle.write(chunk)
+        if total == 0:
+            raise HTTPException(status_code=400, detail="Загружен пустой файл.")
+    except HTTPException:
+        shutil.rmtree(task_dir, ignore_errors=True)
+        raise
+    except OSError as error:
+        shutil.rmtree(task_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=500, detail=f"Не удалось сохранить файл: {error}"
+        ) from error
+    finally:
+        await file.close()
+
+    task = store.create(
+        "file",
+        original_name,
+        task_dir / "output",
+        task_id=task_id,
+    )
+    runner.submit(
+        task.id,
+        lambda task_id=task.id: run_file_job(
+            store,
+            task_id,
+            settings,
+            prompts,
+            models,
+            options,
+            destination,
+            original_name,
+        ),
+    )
+    logger.info("Задача %s: файл %s", task.id, original_name)
+    return store.snapshot(task)
+
+
+@app.get("/api/tasks/{task_id}")
+def get_task(task_id: str, log_from: int = 0):
+    task = _get_task(task_id)
+    return store.snapshot(task, log_from=log_from)
+
+
+@app.post("/api/tasks/{task_id}/cancel")
+def cancel_task(task_id: str):
+    task = _get_task(task_id)
+    if task.status in TERMINAL_STATUSES:
+        raise HTTPException(status_code=409, detail="Задача уже завершена.")
+    if not store.request_cancel(task_id):
+        raise HTTPException(status_code=409, detail="Не удалось остановить задачу.")
+    return store.snapshot(task)
+
+
+# ------------------------------------------------------------------ результаты
 
 
 @app.get("/api/results/{task_id}")
-async def get_results(task_id: str):
-    if task_id not in tasks:
-        raise HTTPException(status_code=404, detail="Задача не найдена")
-    return {"task_id": task_id, "results": task_results.get(task_id, [])}
+def get_results(task_id: str):
+    task = _get_task(task_id)
+    snapshot = store.snapshot(task, log_from=10 ** 9)
+    return {
+        "task": snapshot,
+        "results": store.list_results(task_id),
+    }
 
 
-@app.get("/api/files/{task_id}/{filename}")
-async def get_file(task_id: str, filename: str):
-    filename = sanitize_filename(filename)
-    if task_id not in output_dirs:
-        raise HTTPException(status_code=404, detail="Результаты не найдены")
-    base = output_dirs[task_id]
-    file_path = base / filename
-    if not file_path.exists() or not file_path.is_file():
-        raise HTTPException(status_code=404, detail="Файл не найден")
-    return FileResponse(file_path, filename=filename)
-
-
-@app.post("/api/regenerate-title")
-async def regenerate_title(req: RegenerateRequest):
-    """Regenerate title for a single file using the multi-model pipeline."""
-    if req.task_id not in task_results or req.task_id not in output_dirs:
-        raise HTTPException(status_code=404, detail="Задача не найдена")
-
-    # --- ВЫБОР КОНФИГУРАЦИИ ПО РЕЖИМУ ---
-    if req.mode == "local":
-        from config_local import ollama_local_config
-        from core.ollama_local import OllamaLocalClient
-        current_ollama_config = ollama_local_config
-        ClientClass = OllamaLocalClient
-    else:
-        from config import ollama_config
-        from core.ollama_models import OllamaClient
-        current_ollama_config = ollama_config
-        ClientClass = OllamaClient
-    # ------------------------------------
-
-    from core import OllamaModelConfig
-    
-    # Настройка моделей (все модели обязательны)
-    model_config = OllamaModelConfig(
-        translate_model=req.translate_model,
-        annotate_model=req.annotate_model,
-        review_model=req.review_model
+@app.get("/api/files/{task_id}/{result_id}")
+def download_file(task_id: str, result_id: str):
+    task, result = _get_result(task_id, result_id)
+    if result.get("status") != "success":
+        raise HTTPException(status_code=409, detail="Для этого файла нет результата.")
+    path = _result_path(task, result)
+    return FileResponse(
+        path,
+        media_type=_media_type_for(path),
+        filename=result.get("file_name") or path.name,
     )
 
-    ollama = ClientClass(base_url=current_ollama_config.base_url, config=model_config)
 
-    filename = sanitize_filename(req.file_name)
-    base = output_dirs[req.task_id]
-    file_path = base / filename
-    
-    if not file_path.exists():
-         raise HTTPException(status_code=404, detail="Файл не найден")
-         
-    # Используем DocumentProcessor напрямую для чтения текста
-    from core import DocumentProcessor
-    processor = DocumentProcessor()
-    text = processor.read_text(file_path)
-    
-    # Полный цикл: Перевод -> Аннотация -> Проверка (с защитой от цикла)
-    working_text = ollama.translate_text(text, filename)
-    initial = ollama.generate_annotation(working_text, filename)
-    
-    # Проверка с ограничением итераций
-    final_title = initial
-    review_status = "passed"
-    review_report = "Проверка не проводилась"
-    max_iterations = 2
-    
-    for iteration in range(max_iterations):
-        final_title, review_status, review_report = ollama.review_annotation(working_text, final_title)
-        
-        if review_status == "passed":
-            break
-        elif iteration < max_iterations - 1:
-            # Автоматически исправляем
-            final_title = ollama.fix_annotation(working_text, final_title, review_report)
-    
-    # Если после всех итераций всё ещё есть замечания — принимаем как passed
-    if review_status != "passed":
-        review_status = "passed"
-        review_report += "\n(Проверка завершена после максимального количества попыток)"
-    
-    for r in task_results[req.task_id]:
-        if r["file_name"] == filename or r["original_name"] == req.file_name:
-            r["title"] = final_title
-            r["status"] = "success"
-            r["review_status"] = review_status
-            r["review_report"] = review_report
-            return {"ok": True, "title": final_title, "review_status": review_status, "review_report": review_report}
-            
-    raise HTTPException(status_code=404, detail="Файл не найден в результатах")
+@app.patch("/api/results/{task_id}/{result_id}")
+def update_title(task_id: str, result_id: str, payload: TitlePayload):
+    _get_result(task_id, result_id)
+    updated = store.update_result(task_id, result_id, {"title": payload.title})
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Результат не найден.")
+    write_report(store, task_id)
+    return {"result": updated}
 
 
-@app.post("/api/fix-review")
-async def fix_review(req: RegenerateRequest):
-    """Устранить замечания проверки для конкретного файла."""
-    if req.task_id not in task_results or req.task_id not in output_dirs:
-        raise HTTPException(status_code=404, detail="Задача не найдена")
+@app.post("/api/results/{task_id}/{result_id}/regenerate")
+def regenerate_result(task_id: str, result_id: str, payload: ReprocessPayload):
+    task, result = _get_result(task_id, result_id)
+    path = _result_path(task, result)
+    models = _models_from(payload)
+    options = _options(payload)
+    _ensure_models_available(models)
 
-    # --- ВЫБОР КОНФИГУРАЦИИ ПО РЕЖИМУ ---
-    if req.mode == "local":
-        from config_local import ollama_local_config
-        from core.ollama_local import OllamaLocalClient
-        current_ollama_config = ollama_local_config
-        ClientClass = OllamaLocalClient
-    else:
-        from config import ollama_config
-        from core.ollama_models import OllamaClient
-        current_ollama_config = ollama_config
-        ClientClass = OllamaClient
-    # ------------------------------------
-
-    from core import OllamaModelConfig
-    
-    model_config = OllamaModelConfig(
-        translate_model=req.translate_model,
-        annotate_model=req.annotate_model,
-        review_model=req.review_model
+    reporter = NullReporter(
+        lambda message: logger.debug("[%s/%s] %s", task_id, result_id, message)
     )
-
-    ollama = ClientClass(base_url=current_ollama_config.base_url, config=model_config)
-
-    filename = sanitize_filename(req.file_name)
-    base = output_dirs[req.task_id]
-    file_path = base / filename
-    
-    if not file_path.exists():
-         raise HTTPException(status_code=404, detail="Файл не найден")
-         
-    from core import DocumentProcessor
-    processor = DocumentProcessor()
-    text = processor.read_text(file_path)
-    
-    # Находим текущую аннотацию и отчет
-    current_result = None
-    for r in task_results[req.task_id]:
-        if r["file_name"] == filename or r["original_name"] == req.file_name:
-            current_result = r
-            break
-    
-    if not current_result:
-        raise HTTPException(status_code=404, detail="Файл не найден в результатах")
-    
-    # Устраняем замечания
-    working_text = ollama.translate_text(text, filename)
-    fixed_title = ollama.fix_annotation(
-        working_text, 
-        current_result["title"], 
-        current_result.get("review_report", "")
+    analyzer = DocumentAnalyzer(
+        client=_client(),
+        prompts=prompts,
+        models=models,
+        options=options,
+        processor=_processor(reporter),
     )
-    
-    # Перепроверяем исправленную версию
-    final_title, review_status, review_report = ollama.review_annotation(working_text, fixed_title)
-    
-    # Если всё ещё есть замечания — принимаем как passed
-    if review_status != "passed":
-        review_status = "passed"
-        review_report += "\n(Замечания устранены, проверка завершена)"
-    
-    current_result["title"] = final_title
-    current_result["review_status"] = review_status
-    current_result["review_report"] = review_report
-    
-    return {"ok": True, "title": final_title, "review_status": review_status, "review_report": review_report}
+    fresh = analyzer.analyze_existing(path, reporter)
+    if fresh.status != "success":
+        raise HTTPException(
+            status_code=422,
+            detail=fresh.error or "Не удалось перегенерировать аннотацию.",
+        )
+
+    updated = store.update_result(
+        task_id,
+        result_id,
+        {
+            "title": fresh.title,
+            "review_status": fresh.review_status,
+            "review_report": fresh.review_report,
+            "chars": fresh.chars,
+            "chunks": fresh.chunks,
+            "duration_s": fresh.duration_s,
+        },
+    )
+    write_report(store, task_id)
+    return {"result": updated}
 
 
-@app.put("/api/update-title")
-async def update_title(req: UpdateTitleRequest):
-    if req.task_id not in task_results:
-        raise HTTPException(status_code=404, detail="Задача не найдена")
-    for r in task_results[req.task_id]:
-        if r["file_name"] == req.file_name or r["original_name"] == req.file_name:
-            r["title"] = req.new_title
-            return {"ok": True}
-    raise HTTPException(status_code=404, detail="Файл не найден в результатах")
+@app.post("/api/results/{task_id}/{result_id}/fix")
+def fix_result(task_id: str, result_id: str, payload: ReprocessPayload):
+    task, result = _get_result(task_id, result_id)
+    path = _result_path(task, result)
+    issues = (result.get("review_report") or "").strip()
+    if not issues:
+        raise HTTPException(status_code=400, detail="Нет замечаний для исправления.")
+
+    models = _models_from(payload)
+    options = _options(payload)
+    _ensure_models_available(models)
+
+    reporter = NullReporter(
+        lambda message: logger.debug("[%s/%s] %s", task_id, result_id, message)
+    )
+    analyzer = DocumentAnalyzer(
+        client=_client(),
+        prompts=prompts,
+        models=models,
+        options=options,
+        processor=_processor(reporter),
+    )
+    fresh = analyzer.fix_existing(path, result.get("title") or "", issues, reporter)
+    if fresh.status != "success":
+        raise HTTPException(
+            status_code=422,
+            detail=fresh.error or "Не удалось исправить аннотацию.",
+        )
+
+    updated = store.update_result(
+        task_id,
+        result_id,
+        {
+            "title": fresh.title,
+            "review_status": fresh.review_status,
+            "review_report": fresh.review_report,
+            "duration_s": fresh.duration_s,
+        },
+    )
+    write_report(store, task_id)
+    return {"result": updated}
+
+
+def _processor(reporter: NullReporter) -> DocumentProcessor:
+    return DocumentProcessor(log=reporter.log, max_pdf_pages=settings.max_pdf_pages)
+
+
+# -------------------------------------------------------------------- экспорт
+
+
+def _status_label(status: Optional[str]) -> str:
+    return "прочитан" if status == "success" else "ошибка"
+
+
+def _review_label(status: Optional[str]) -> str:
+    return {
+        "passed": "пройдена",
+        "warnings": "есть замечания",
+        "skipped": "не проводилась",
+    }.get(status or "", "—")
+
+
+def _spreadsheet_safe(value: object) -> str:
+    """Защита от формул в CSV/Excel (инъекция через текст документа)."""
+    text = str(value) if value is not None else ""
+    if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
 
 
 @app.get("/api/export/{task_id}")
-async def export_results(task_id: str, format: str = "txt"):
-    if task_id not in task_results:
-        raise HTTPException(status_code=404, detail="Задача не найдена")
-    results = task_results[task_id]
-    source = source_folders.get(task_id, "")
+def export_results(task_id: str, format: str = "txt"):
+    task = _get_task(task_id)
+    results = store.list_results(task_id)
+    if not results:
+        raise HTTPException(status_code=409, detail="Нет результатов для экспорта.")
 
-    if format.lower() == "csv":
-        import csv
-        output = io.StringIO()
-        writer = csv.writer(output)
-        writer.writerow(["Имя файла", "Аннотация", "Статус"])
-        for r in results:
-            writer.writerow([r["original_name"], r["title"], r["status"]])
-        output.seek(0)
-        return StreamingResponse(
-            iter([output.getvalue().encode("utf-8-sig")]),
-            media_type="text/csv",
-            headers={"Content-Disposition": "attachment; filename=results.csv"}
+    fmt = (format or "txt").lower()
+    if fmt == "csv":
+        return _export_csv(task, results)
+    if fmt in ("xlsx", "excel"):
+        return _export_xlsx(task, results)
+    if fmt == "txt":
+        return _export_txt(task, results)
+    raise HTTPException(status_code=400, detail="Поддерживаются форматы csv, xlsx и txt.")
+
+
+def _export_csv(task: Task, results: List[dict]) -> StreamingResponse:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";")
+    writer.writerow(
+        ["Путь", "Файл", "Аннотация", "Статус", "Проверка", "Отчёт проверки", "Ошибка"]
+    )
+    for item in results:
+        writer.writerow(
+            [
+                _spreadsheet_safe(item.get("relative_path")),
+                _spreadsheet_safe(item.get("file_name")),
+                _spreadsheet_safe(item.get("title")),
+                _status_label(item.get("status")),
+                _review_label(item.get("review_status")),
+                _spreadsheet_safe(item.get("review_report")),
+                _spreadsheet_safe(item.get("error")),
+            ]
         )
-
-    if format.lower() == "excel":
-        try:
-            import openpyxl
-        except ImportError:
-            raise HTTPException(status_code=500, detail="Установите openpyxl: pip install openpyxl")
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "Результаты"
-        ws.append(["Имя файла", "Аннотация", "Статус"])
-        for r in results:
-            ws.append([r["original_name"], r["title"], r["status"]])
-        buf = io.BytesIO()
-        wb.save(buf)
-        return Response(
-            content=buf.getvalue(),
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": "attachment; filename=results.xlsx"}
-        )
-
-    # txt
-    lines = ["РЕЗУЛЬТАТЫ АННОТИРОВАНИЯ ДОКУМЕНТОВ", f"Исходная папка: {source}", "=" * 60, ""]
-    for i, r in enumerate(results, 1):
-        lines.append(f"[{i}] Файл: {r['original_name']}")
-        if r["status"] == "error":
-            lines.append("   ⚠️ НЕВОЗМОЖНО ПРОЧИТАТЬ")
-        else:
-            lines.append(f"   Аннотация: {r['title']}")
-        lines.append("-" * 40)
-    text = "\n".join(lines)
+    data = ("\ufeff" + buffer.getvalue()).encode("utf-8")
     return StreamingResponse(
-        iter([text.encode("utf-8")]),
-        media_type="text/plain; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=результаты_анализа.txt"}
+        iter([data]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=annotations.csv"},
     )
 
 
+def _export_xlsx(task: Task, results: List[dict]) -> Response:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font
+        from openpyxl.utils import get_column_letter
+    except ImportError as error:  # pragma: no cover
+        raise HTTPException(
+            status_code=500, detail="Не установлен openpyxl: pip install openpyxl"
+        ) from error
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Аннотации"
+    headers = ["№", "Путь", "Файл", "Аннотация", "Статус", "Проверка", "Отчёт", "Ошибка"]
+    sheet.append(headers)
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+        cell.alignment = Alignment(vertical="center")
+
+    for index, item in enumerate(results, start=1):
+        sheet.append(
+            [
+                index,
+                _spreadsheet_safe(item.get("relative_path")),
+                _spreadsheet_safe(item.get("file_name")),
+                _spreadsheet_safe(item.get("title")),
+                _status_label(item.get("status")),
+                _review_label(item.get("review_status")),
+                _spreadsheet_safe(item.get("review_report")),
+                _spreadsheet_safe(item.get("error")),
+            ]
+        )
+
+    widths = [5, 40, 30, 80, 12, 16, 60, 30]
+    for index, width in enumerate(widths, start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    buffer.seek(0)
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=annotations.xlsx"},
+    )
+
+
+def _export_txt(task: Task, results: List[dict]) -> StreamingResponse:
+    lines = [
+        "РЕЗУЛЬТАТЫ АННОТИРОВАНИЯ ДОКУМЕНТОВ",
+        f"Источник: {task.source}",
+        f"Папка результатов: {task.output_dir}",
+        "=" * 70,
+        "",
+    ]
+    for index, item in enumerate(results, start=1):
+        lines.append(f"[{index}] {item.get('relative_path') or item.get('file_name')}")
+        if item.get("status") == "success":
+            lines.append(f"Аннотация: {item.get('title') or ''}")
+            lines.append(f"Проверка: {_review_label(item.get('review_status'))}")
+        else:
+            lines.append(f"ОШИБКА: {item.get('error') or 'не удалось обработать'}")
+        lines.append("-" * 60)
+        lines.append("")
+
+    data = "\n".join(lines).encode("utf-8")
+    return StreamingResponse(
+        iter([data]),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=annotations.txt"},
+    )
+
+
+# -------------------------------------------------------------------- промпты
+
+
 @app.get("/api/prompts")
-async def get_prompts():
-    """Получить текущие и стандартные промты."""
+def get_prompts():
+    return {"prompts": prompts.describe()}
+
+
+@app.put("/api/prompts/{name}")
+def save_prompt(name: str, payload: PromptPayload):
+    if name not in PROMPT_NAMES:
+        raise HTTPException(status_code=404, detail="Промпт не найден.")
     try:
-        from core.prompts import prompt_loader
-        
-        # Получаем стандартные промты (из файлов по умолчанию)
-        default_prompts = {
-            "translate": prompt_loader.get_default_template("translate"),
-            "annotate": prompt_loader.get_default_template("annotate"),
-            "review": prompt_loader.get_default_template("review"),
-            "fix": prompt_loader.get_default_template("fix"),
-        }
-        
-        # Получаем текущие промты (могут быть изменены)
-        current_prompts = {
-            "translate": prompt_loader.get_current_template("translate"),
-            "annotate": prompt_loader.get_current_template("annotate"),
-            "review": prompt_loader.get_current_template("review"),
-            "fix": prompt_loader.get_current_template("fix"),
-        }
-        
-        return {
-            "default_prompts": default_prompts,
-            "current_prompts": current_prompts,
-            "config": {
-                "max_annotation_chars": pipeline_config.max_annotation_chars,
-                "max_review_iterations": pipeline_config.max_review_iterations,
-            }
-        }
-    except Exception as e:
-        print(f"Ошибка в /api/prompts: {e}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+        prompts.save(name, payload.content)
+    except PromptError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"prompts": prompts.describe()}
 
 
-@app.post("/api/prompts")
-async def save_prompts(req: SavePromptsRequest):
-    """Сохранить промты и настройки в файлы."""
-    try:
-        data = req.model_dump()
-        prompts = data.get("prompts", {})
-        config = data.get("config", {})
-        
-        # Сохраняем промты в файлы
-        from core.prompts import prompt_loader
-        
-        if "translate" in prompts:
-            prompt_loader.save_template("translate", prompts["translate"])
-        if "annotate" in prompts:
-            prompt_loader.save_template("annotate", prompts["annotate"])
-        if "review" in prompts:
-            prompt_loader.save_template("review", prompts["review"])
-        if "fix" in prompts:
-            prompt_loader.save_template("fix", prompts["fix"])
-        
-        # TODO: Сохранение конфигурации (требует изменения config.py)
-        # Пока только логируем
-        if config:
-            print(f"[SAVE PROMPTS] Конфигурация: {config}")
-        
-        return {"ok": True, "message": "Промты сохранены"}
-    except Exception as e:
-        print(f"Ошибка сохранения промтов: {e}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+@app.delete("/api/prompts/{name}")
+def reset_prompt(name: str):
+    if name not in PROMPT_NAMES:
+        raise HTTPException(status_code=404, detail="Промпт не найден.")
+    prompts.reset(name)
+    return {"prompts": prompts.describe()}
 
 
-@app.post("/api/change-mode")
-async def change_mode(req: ChangeModeRequest):
-    """Сменить режим работы Ollama (local/remote) и перезапустить сервер."""
-    mode = req.mode.lower()
-    
-    print(f"\n📥 [CHANGE-MODE] Получен запрос на смену режима: {mode}")
-    
-    if mode not in ["local", "remote"]:
-        print(f"❌ [CHANGE-MODE] Неверный режим: {mode}")
-        raise HTTPException(status_code=400, detail="Режим должен быть 'local' или 'remote'")
-    
-    try:
-        # Сохраняем новый режим в файл
-        with open(MODE_CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump({"ollama_mode": mode}, f, indent=4)
-        
-        print(f"✅ [CHANGE-MODE] Режим сохранён в {MODE_CONFIG_FILE}")
-        print(f"🔄 [CHANGE-MODE] Смена режима: {OLLAMA_MODE} → {mode}")
-        print("   Сервер будет перезапущен через 2 секунды...\n")
-        
-        # Планируем перезапуск uvicorn
-        def restart_uvicorn():
-            time.sleep(2)  # Даём время на отправку ответа клиенту
-            print("🔁 [CHANGE-MODE] Выполняется перезапуск uvicorn...")
-            # Завершаем uvicorn с кодом 3 — run.py перехватит и перезапустит
-            os._exit(3)  # Немедленное завершение процесса с кодом 3
-        
-        # Запускаем перезапуск в фоне
-        threading.Thread(target=restart_uvicorn, daemon=True).start()
-        
-        return {
-            "ok": True,
-            "message": f"Режим изменён на '{mode}'. Сервер перезапускается...",
-            "mode": mode
-        }
-    except Exception as e:
-        print(f"❌ [CHANGE-MODE] Ошибка: {e}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+# ------------------------------------------------------------- файловая система
 
 
 @app.get("/api/browse")
-async def browse(path: str = ""):
-    """List directories for folder picker."""
-    p = Path(path) if path else Path.home()
-    if not p.exists() or not p.is_dir():
-        p = Path.home()
+def browse(path: str = ""):
+    if path.strip():
+        root = Path(path).expanduser()
+        try:
+            root = root.resolve()
+        except OSError:
+            root = _default_browse_root()
+        if not root.is_dir():
+            root = _default_browse_root()
+    else:
+        root = _default_browse_root()
+
+    items = []
+    error_message: Optional[str] = None
     try:
-        items = []
-        for x in sorted(p.iterdir()):
-            if x.name.startswith("."):
+        children = sorted(root.iterdir(), key=lambda item: item.name.casefold())
+        for child in children:
+            if child.name.startswith("."):
                 continue
-            items.append({"name": x.name, "path": str(x), "is_dir": x.is_dir()})
-        return {"path": str(p), "items": items}
+            try:
+                if not child.is_dir():
+                    continue
+            except OSError:
+                continue
+            items.append({"name": child.name, "path": str(child)})
+            if len(items) >= 500:
+                break
     except PermissionError:
-        return {"path": str(p), "items": []}
+        error_message = "Нет доступа к папке."
+    except OSError as error:
+        error_message = f"Не удалось прочитать папку: {error}"
+
+    parent = root.parent if root.parent != root else None
+    return {
+        "path": str(root),
+        "parent": str(parent) if parent else None,
+        "items": items,
+        "error": error_message,
+    }
 
 
-# WebSocket for logs
-@app.websocket("/ws/logs/{task_id}")
-async def websocket_logs(websocket: WebSocket, task_id: str):
-    await websocket.accept()
-    last_len = 0
-    try:
-        while True:
-            if task_id in task_logs:
-                logs = task_logs[task_id]
-                if len(logs) > last_len:
-                    for msg in logs[last_len:]:
-                        await websocket.send_text(msg)
-                    last_len = len(logs)
-                if task_id in tasks and tasks[task_id]["status"] in ("completed", "failed"):
-                    break
-            await asyncio.sleep(0.3)
-    except WebSocketDisconnect:
-        pass
-    finally:
-        await websocket.close()
+# ------------------------------------------------------------------ обработчики
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_handler(_, exc: RequestValidationError):
+    messages = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error.get("loc", []) if part not in ("body", "query", "path"))
+        message = error.get("msg", "неверное значение")
+        messages.append(f"{location}: {message}" if location else message)
+    return JSONResponse(status_code=422, content={"detail": "; ".join(messages)})
+
+
+@app.exception_handler(Exception)
+async def unhandled_handler(_, exc: Exception):
+    logger.exception("Необработанная ошибка", exc_info=exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Внутренняя ошибка сервера. Подробности в журнале."},
+    )

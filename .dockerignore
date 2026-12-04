@@ -1,32 +1,16 @@
-# Git
 .git
 .gitignore
-
-# Python
-__pycache__/
+.idea
+.vscode
+.venv
+venv
+__pycache__
 *.py[cod]
-*$py.class
-*.so
-.Python
-*.egg-info/
-.eggs/
-
-# Docker
-Dockerfile
-docker-compose.yml
-.dockerignore
-*.tar
-
-# Скрипты для Windows
-*.bat
-
-# Документация
-*.md
-СКОПИРУЙ_НА_ФЛЕШКУ.txt
-
-# Тесты
-test_*.py
-ollama_test_request.py
-
-# Конфиги
-FLASH_DRIVE_READY/
+.pytest_cache
+tests
+data
+uploads
+results
+annotator.tar
+FLASH_DRIVE_READY
+.DS_Store

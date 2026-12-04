@@ -1,590 +1,360 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru" data-theme="light">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Аннотирование документов</title>
-  <link href="/static/css/bootstrap.min.css" rel="stylesheet">
-  <link href="/static/css/bootstrap-icons.css" rel="stylesheet">
-  <style>
-    :root {
-      --primary: #2c3e50;
-      --accent: #3498db;
-      --success: #27ae60;
-      --danger: #e74c3c;
-      --warning: #f39c12;
-    }
-    
-    /* Светлая тема (по умолчанию) */
-    [data-theme="light"] {
-      --bg-body: #f5f6fa;
-      --bg-card: #ffffff;
-      --bg-card-header: #f8f9fa;
-      --text-main: #2c3e50;
-      --text-muted: #6c757d;
-      --border-color: #dee2e6;
-      --table-bg-hover: #f8f9fa;
-      --input-bg: #ffffff;
-      --input-border: #ced4da;
-      --log-bg: #1e1e1e;
-      --log-text: #d4d4d4;
-      --nav-active-bg: #34495e;
-      --nav-active-text: #ffffff;
-    }
-    
-    /* Тёмная тема */
-    [data-theme="dark"] {
-      --bg-body: #1a1a2e;
-      --bg-card: #16213e;
-      --bg-card-header: #0f3460;
-      --text-main: #e8e8e8;
-      --text-muted: #a0a0a0;
-      --border-color: #3a3a5a;
-      --table-bg-hover: #1f2a40;
-      --input-bg: #1a1a2e;
-      --input-border: #3a3a5a;
-      --log-bg: #0d0d14;
-      --log-text: #c0c0c0;
-      --nav-active-bg: #e94560;
-      --nav-active-text: #ffffff;
-    }
-    
-    body {
-      font-family: 'Segoe UI', system-ui, sans-serif;
-      background: var(--bg-body);
-      color: var(--text-main);
-      min-height: 100vh;
-      transition: background 0.3s, color 0.3s;
-    }
-      
-    .main-card {
-      border-radius: 12px;
-      box-shadow: 0 4px 20px rgba(0,0,0,0.1);
-      overflow: hidden;
-      background: var(--bg-card);
-      transition: background 0.3s, box-shadow 0.3s;
-    }
-    
-    .card-header {
-      background: var(--bg-card-header) !important;
-      color: var(--text-main) !important;
-      border-bottom: 1px solid var(--border-color);
-    }
-    
-    .card-body {
-      background: var(--bg-card);
-      color: var(--text-main);
-    }
-    
-    .form-label, .text-muted {
-      color: var(--text-muted) !important;
-    }
-    
-    .form-control, .form-select {
-      background: var(--input-bg);
-      border-color: var(--input-border);
-      color: var(--text-main);
-    }
-    
-    .form-control:focus, .form-select:focus {
-      background: var(--input-bg);
-      border-color: var(--accent);
-      color: var(--text-main);
-      box-shadow: 0 0 0 0.2rem rgba(52, 152, 219, 0.25);
-    }
-    
-    .drop-zone {
-      border: 2px dashed var(--border-color);
-      border-radius: 12px;
-      min-height: 180px;
-      transition: all 0.2s;
-      cursor: pointer;
-      background: var(--bg-body);
-    }
-    
-    .drop-zone:hover, .drop-zone.dragover {
-      border-color: var(--accent);
-      background: rgba(52, 152, 219, 0.05);
-    }
-    
-    .drop-zone .bi-cloud-upload {
-      font-size: 3rem;
-      color: var(--text-muted);
-    }
-    
-    .log-panel {
-      background: var(--log-bg);
-      color: var(--log-text);
-      font-family: 'Consolas', monospace;
-      font-size: 13px;
-      max-height: 280px;
-      overflow-y: auto;
-      border: 1px solid var(--border-color);
-    }
-    
-    .log-panel .log-line {
-      white-space: pre-wrap;
-      word-break: break-all;
-      padding: 2px 8px;
-      border-bottom: 1px solid rgba(255,255,255,0.1);
-    }
-    
-    .results-table th {
-      cursor: pointer;
-      user-select: none;
-      color: var(--text-main);
-      background: var(--bg-card-header);
-      border-color: var(--border-color);
-    }
-    
-    .results-table th:hover {
-      background: var(--table-bg-hover);
-    }
-    
-    .results-table td {
-      color: var(--text-main);
-      background: var(--bg-card);
-      border-color: var(--border-color);
-    }
-    
-    .results-table tbody tr:hover {
-      background: var(--table-bg-hover);
-    }
-    
-    .editable-title {
-      cursor: text;
-      padding: 8px 12px;
-      border-radius: 4px;
-      color: var(--text-main);
-      background: var(--table-bg-hover);
-      border: 1px solid var(--border-color);
-      display: inline-block;
-      min-width: 200px;
-      max-width: 100%;
-      word-break: break-word;
-      line-height: 1.5;
-    }
-    
-    .editable-title:hover {
-      border-color: var(--accent);
-    }
-    
-    .editable-title[contenteditable]:focus {
-      outline: none;
-      border-color: var(--accent);
-      box-shadow: 0 0 0 2px rgba(52, 152, 219, 0.2);
-    }
-    
-    .status-ok { color: var(--success); }
-    .status-err { color: var(--danger); }
-    
-    .nav-pills .nav-link {
-      border-radius: 8px;
-      font-weight: 500;
-      color: var(--text-main);
-      background: var(--bg-card-header);
-    }
-    
-    .nav-pills .nav-link:hover {
-      background: var(--table-bg-hover);
-      color: var(--text-main);
-    }
-    
-    .nav-pills .nav-link.active {
-      background: var(--nav-active-bg);
-      color: var(--nav-active-text);
-    }
-    
-    .btn-accent {
-      background: var(--accent);
-      border: none;
-      color: white;
-    }
-    
-    .btn-accent:hover {
-      background: #2980b9;
-      color: white;
-    }
-    
-    .btn-outline-secondary {
-      color: var(--text-main);
-      border-color: var(--border-color);
-    }
-    
-    .btn-outline-secondary:hover {
-      background: var(--table-bg-hover);
-      color: var(--text-main);
-    }
-    
-    .btn-outline-primary {
-      color: var(--accent);
-      border-color: var(--accent);
-    }
-    
-    .btn-outline-primary:hover {
-      background: var(--accent);
-      color: white;
-    }
-    
-    .btn-close {
-      filter: var(--bs-btn-close-white-filter, none);
-    }
-    
-    [data-theme="dark"] .btn-close {
-      --bs-btn-close-white-filter: invert(1) grayscale(100%) brightness(200%);
-    }
-    
-    #folderSection, #fileSection { display: none; }
-    #folderSection.active, #fileSection.active { display: block; }
-    
-    .results-toolbar { flex: 1; }
-    .actions-cell { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
-    .actions-cell .btn, .actions-cell a.btn { flex-shrink: 0; width: 34px; min-width: 34px; padding: 0.25rem 0.5rem; justify-content: center; }
-    
-    .theme-toggle-btn {
-      position: fixed;
-      top: 20px;
-      right: 20px;
-      z-index: 1000;
-      width: 48px;
-      height: 48px;
-      border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-shadow: 0 4px 12px rgba(0,0,0,0.2);
-      background: var(--accent);
-      border: none;
-      cursor: pointer;
-      transition: all 0.3s;
-    }
-    
-    .theme-toggle-btn:hover {
-      transform: scale(1.1);
-      box-shadow: 0 6px 16px rgba(0,0,0,0.3);
-    }
-    
-    .theme-toggle-btn .bi {
-      font-size: 1.5rem;
-      color: white;
-    }
-    
-    .modal-content {
-      background: var(--bg-card);
-      color: var(--text-main);
-    }
-    
-    .modal-header {
-      border-bottom-color: var(--border-color);
-    }
-    
-    .modal-footer {
-      border-top-color: var(--border-color);
-    }
-    
-    .list-group-item {
-      background: var(--bg-card);
-      color: var(--text-main);
-      border-color: var(--border-color);
-    }
-    
-    .list-group-item:hover {
-      background: var(--table-bg-hover);
-    }
-    
-    .alert {
-      background: var(--bg-card);
-      border-color: var(--border-color);
-      color: var(--text-main);
-    }
-    
-    .badge.bg-success { background: var(--success) !important; }
-    .badge.bg-danger { background: var(--danger) !important; }
-    .badge.bg-warning { background: var(--warning) !important; }
-    .badge.bg-secondary { background: var(--text-muted) !important; }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ app_name }}</title>
+  <link rel="icon" href="/static/images/favicon.png" type="image/png">
+  <link rel="stylesheet" href="/static/app.css?v={{ version }}">
 </head>
-<body class="py-4">
-  <!-- Кнопка переключения темы -->
-  <button class="theme-toggle-btn" id="themeToggle" title="Переключить тему">
-    <i class="bi bi-moon-fill" id="themeIcon"></i>
-  </button>
-  <div class="container">
-    <div class="card main-card mb-4">
-      <div class="card-header py-3 d-flex align-items-center gap-3" style="background: linear-gradient(135deg, #2c3e50, #34495e); color: white;">
-        <img src="/static/images/IKSI.png" alt="IKSI" style="height: 40px; border-radius: 4px; background: white; padding: 2px;">
-        <div>
-          <h1 class="h4 mb-0"><i class="bi bi-file-text me-2"></i>Аннотирование документов</h1>
-          <small>Автоматическое создание аннотаций через локальную нейросеть Ollama</small>
+<body>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m20 6-11 11-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.9 18a2 2 0 0 0 1.7 3h16.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v5M14 11v5"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <img class="brand-logo" src="/static/images/logo.png" alt="ИКСИ">
+      <div class="brand-text">
+        <span class="brand-title">Аннотатор</span>
+        <span class="brand-sub">локальные модели Ollama</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="connPill" class="pill" type="button" title="Проверить подключение">
+        <span class="dot"></span><span id="connText">Проверка…</span>
+      </button>
+      <button id="btnTheme" class="icon-btn" type="button" title="Сменить тему" aria-label="Сменить тему">
+        <svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg>
+      </button>
+      <button id="btnSettings" class="btn btn-ghost btn-sm" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#i-settings"></use></svg>
+        <span>Настройки</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+
+  <section class="card" aria-labelledby="modelsTitle">
+    <div class="card-head">
+      <div>
+        <h2 id="modelsTitle">Модели</h2>
+        <p class="hint">По одной модели на этап. Обработка идёт на этом компьютере.</p>
+      </div>
+      <button id="btnRefreshModels" class="btn btn-ghost btn-sm" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+        <span>Обновить</span>
+      </button>
+    </div>
+
+    <div class="grid-3">
+      <label class="field">
+        <span>Перевод</span>
+        <select id="translateModel" aria-label="Модель перевода"></select>
+      </label>
+      <label class="field">
+        <span>Аннотирование</span>
+        <select id="annotateModel" aria-label="Модель аннотирования"></select>
+      </label>
+      <label class="field">
+        <span>Проверка</span>
+        <select id="reviewModel" aria-label="Модель проверки"></select>
+      </label>
+    </div>
+
+    <div class="card-foot">
+      <label class="switch">
+        <input id="enableTranslation" type="checkbox">
+        <span class="switch-track"></span>
+        <span>Перевод украинского текста</span>
+      </label>
+      <label class="switch">
+        <input id="enableReview" type="checkbox">
+        <span class="switch-track"></span>
+        <span>Проверка аннотаций</span>
+      </label>
+      <span class="hint" id="modelsHint"></span>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="runTitle">
+    <div class="card-head">
+      <div>
+        <h2 id="runTitle">Обработка</h2>
+        <p class="hint">Папка целиком или один документ. Поддерживаются .docx, .doc и .pdf.</p>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist" aria-label="Режим обработки">
+      <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="folder">Папка</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="file">Один файл</button>
+    </div>
+
+    <div id="panel-folder" class="panel">
+      <div class="grid-2">
+        <label class="field">
+          <span>Исходная папка</span>
+          <div class="input-group">
+            <input id="sourceFolder" type="text" placeholder="C:\Документы" autocomplete="off" spellcheck="false">
+            <button class="icon-btn" type="button" data-browse="sourceFolder" title="Выбрать папку" aria-label="Выбрать исходную папку">
+              <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>
+            </button>
+          </div>
+        </label>
+        <label class="field">
+          <span>Папка результатов</span>
+          <div class="input-group">
+            <input id="outputFolder" type="text" placeholder="C:\Результаты" autocomplete="off" spellcheck="false">
+            <button class="icon-btn" type="button" data-browse="outputFolder" title="Выбрать папку" aria-label="Выбрать папку результатов">
+              <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>
+            </button>
+          </div>
+        </label>
+      </div>
+      <div class="row-between">
+        <p class="hint">Вложенные папки сохраняются в структуре результатов.</p>
+        <button id="btnRunFolder" class="btn btn-primary" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>
+          <span>Запустить</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="panel-file" class="panel" hidden>
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Выбрать файл">
+        <svg class="icon dropzone-icon" aria-hidden="true"><use href="#i-upload"></use></svg>
+        <span class="dropzone-title">Перетащите файл или нажмите, чтобы выбрать</span>
+        <span class="hint">.docx, .doc, .pdf — до <span id="maxUploadHint">50</span> МБ</span>
+        <input id="fileInput" type="file" accept=".docx,.doc,.pdf" hidden>
+      </div>
+      <div id="fileStatus" class="inline-status" hidden></div>
+    </div>
+  </section>
+
+  <section class="card task-card" id="taskCard" hidden aria-live="polite">
+    <div class="card-head">
+      <div class="task-heading">
+        <span class="spinner" id="taskSpinner" hidden></span>
+        <h2 id="taskTitle">Обработка</h2>
+        <span class="badge" id="taskState"><span class="dot"></span><span>В очереди</span></span>
+      </div>
+      <button id="btnStop" class="btn btn-danger-ghost btn-sm" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#i-stop"></use></svg>
+        <span>Остановить</span>
+      </button>
+    </div>
+
+    <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressTrack">
+      <div class="progress-bar" id="progressBar"></div>
+    </div>
+
+    <div class="task-meta">
+      <span id="taskProgress">0%</span>
+      <span id="taskCounts"></span>
+      <button id="btnToggleLog" class="btn btn-ghost btn-xs" type="button" aria-expanded="false">
+        <svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>
+        <span>Журнал</span>
+      </button>
+    </div>
+
+    <div id="logWrap" class="log-wrap" hidden>
+      <div class="log-head">
+        <span>Журнал выполнения</span>
+        <div class="log-actions">
+          <button id="btnCopyLog" class="icon-btn" type="button" title="Скопировать журнал" aria-label="Скопировать журнал">
+            <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg>
+          </button>
+          <button id="btnClearLog" class="icon-btn" type="button" title="Очистить" aria-label="Очистить журнал">
+            <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
+          </button>
         </div>
       </div>
-      <div class="card-body">
-        <!-- Валидация ошибок -->
-        <div id="validationError"></div>
-        
-        <!-- Настройки моделей -->
-        <div class="card mb-4 border-0 shadow-sm">
-          <div class="card-header bg-light">
-            <button class="btn btn-link text-decoration-none p-0" type="button" data-bs-toggle="collapse" data-bs-target="#modelSettings">
-              <i class="bi bi-gear me-2"></i>Настройки моделей <i class="bi bi-chevron-down ms-2" id="modelSettingsIcon"></i>
-            </button>
-          </div>
-          <div class="collapse show" id="modelSettings">
-            <div class="card-body">
-              <!-- Переключатель режима Local/Remote -->
-              <div class="mb-3">
-                <label class="form-label">Режим работы Ollama</label>
-                <div class="btn-group w-100" role="group">
-                  <input type="radio" class="btn-check" name="ollamaMode" id="modeRemote" value="remote" checked>
-                  <label class="btn btn-outline-primary" for="modeRemote">Удаленный (Remote)</label>
+      <pre id="logPanel" class="log"></pre>
+    </div>
+  </section>
 
-                  <input type="radio" class="btn-check" name="ollamaMode" id="modeLocal" value="local">
-                  <label class="btn btn-outline-primary" for="modeLocal">Локальный (Local)</label>
-                </div>
-                <div class="form-text">
-                  Local — для работы с моделями на вашем ПК. Remote — для подключения к внешнему серверу.
-                </div>
-                <button type="button" class="btn btn-sm btn-accent mt-2" id="applyModeChange">
-                  <i class="bi bi-arrow-repeat me-1"></i>Применить и перезапустить сервер
-                </button>
-              </div>
-              
-              <div class="row g-3 mb-3">
-                <div class="col-md-4">
-                  <label class="form-label">Модель перевода <small class="text-muted">(укранский → русский)</small></label>
-                  <select class="form-select" id="translateModel">
-                    <option value="">Загрузка...</option>
-                  </select>
-                </div>
-                <div class="col-md-4">
-                  <label class="form-label">Модель аннотирования <small class="text-muted">(создание описания)</small></label>
-                  <select class="form-select" id="annotateModel">
-                    <option value="">Загрузка...</option>
-                  </select>
-                </div>
-                <div class="col-md-4">
-                  <label class="form-label">Модель проверки <small class="text-muted">(валидация)</small></label>
-                  <select class="form-select" id="reviewModel">
-                    <option value="">Загрузка...</option>
-                  </select>
-                </div>
-              </div>
-              <div class="row g-3 align-items-center">
-                <div class="col-md-6">
-                  <div class="form-check form-switch">
-                    <input class="form-check-input" type="checkbox" id="enableTranslation" checked>
-                    <label class="form-check-label" for="enableTranslation">Включить перевод</label>
-                  </div>
-                  <div class="form-check form-switch">
-                    <input class="form-check-input" type="checkbox" id="enableReview" checked>
-                    <label class="form-check-label" for="enableReview">Включить проверку</label>
-                  </div>
-                </div>
-                <div class="col-md-6">
-                  <button type="button" class="btn btn-outline-primary btn-sm" id="refreshModels">
-                    <i class="bi bi-arrow-clockwise me-1"></i>Обновить список моделей
-                  </button>
-                  <button type="button" class="btn btn-outline-secondary btn-sm" id="resetModels">
-                    <i class="bi bi-arrow-counterclockwise me-1"></i>Сбросить настройки
-                  </button>
-                  <div id="connectionStatus" class="mt-2"></div>
-                </div>
-              </div>
-            </div>
-          </div>
+  <section class="card" aria-labelledby="resultsTitle">
+    <div class="card-head card-head-wrap">
+      <div class="results-title">
+        <h2 id="resultsTitle">Результаты</h2>
+        <span class="counter" id="resultCount">0</span>
+      </div>
+      <div class="toolbar">
+        <div class="search">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input id="searchInput" type="search" placeholder="Поиск по документам" aria-label="Поиск">
         </div>
-
-        <!-- Режим разработчика -->
-        <div class="card mb-4 border-0 shadow-sm">
-          <div class="card-header bg-warning bg-opacity-10">
-            <button class="btn btn-link text-decoration-none p-0 text-warning-emphasis" type="button" data-bs-toggle="collapse" data-bs-target="#devSettings">
-              <i class="bi bi-code-slash me-2"></i>Режим разработчика <i class="bi bi-chevron-down ms-2" id="devSettingsIcon"></i>
-            </button>
-          </div>
-          <div class="collapse" id="devSettings">
-            <div class="card-body">
-              <!-- Параметры pipeline -->
-              <h6 class="mb-3"><i class="bi bi-sliders me-2"></i>Параметры конвейера</h6>
-              <div class="row g-3 mb-4">
-                <div class="col-md-6">
-                  <label class="form-label">Макс. длина аннотации (символов)</label>
-                  <input type="number" class="form-control" id="maxAnnotationChars" value="800" min="100" max="10000" step="100">
-                  <small class="text-muted">По умолчанию: 800</small>
-                </div>
-                <div class="col-md-6">
-                  <label class="form-label">Макс. итераций проверки</label>
-                  <input type="number" class="form-control" id="maxReviewIterations" value="2" min="1" max="5" step="1">
-                  <small class="text-muted">По умолчанию: 2</small>
-                </div>
-              </div>
-
-              <!-- Промты -->
-              <h6 class="mb-3"><i class="bi bi-file-earmark-text me-2"></i>Шаблоны промтов</h6>
-              
-              <div class="mb-3">
-                <label class="form-label">Промт перевода</label>
-                <textarea class="form-control font-monospace" id="promptTranslate" rows="6" style="font-size: 13px;"></textarea>
-              </div>
-              
-              <div class="mb-3">
-                <label class="form-label">Промт аннотирования</label>
-                <textarea class="form-control font-monospace" id="promptAnnotate" rows="6" style="font-size: 13px;"></textarea>
-              </div>
-              
-              <div class="mb-3">
-                <label class="form-label">Промт проверки</label>
-                <textarea class="form-control font-monospace" id="promptReview" rows="6" style="font-size: 13px;"></textarea>
-              </div>
-              
-              <div class="mb-3">
-                <label class="form-label">Промт исправления</label>
-                <textarea class="form-control font-monospace" id="promptFix" rows="6" style="font-size: 13px;"></textarea>
-              </div>
-
-              <div class="d-flex gap-2">
-                <button type="button" class="btn btn-outline-success btn-sm" id="savePrompts">
-                  <i class="bi bi-save me-1"></i>Сохранить изменения
-                </button>
-                <button type="button" class="btn btn-outline-secondary btn-sm" id="resetPrompts">
-                  <i class="bi bi-arrow-counterclockwise me-1"></i>Сбросить
-                </button>
-              </div>
-            </div>
-          </div>
+        <div class="segmented" id="filterGroup" role="group" aria-label="Фильтр результатов">
+          <button type="button" class="is-active" data-filter="all">Все</button>
+          <button type="button" data-filter="success">Готово</button>
+          <button type="button" data-filter="error">Ошибки</button>
         </div>
-
-        <ul class="nav nav-pills mb-4">
-          <li class="nav-item"><a class="nav-link active" href="#" data-mode="folder">Режим «Папка»</a></li>
-          <li class="nav-item"><a class="nav-link" href="#" data-mode="file">Режим «Один файл»</a></li>
-        </ul>
-
-        <!-- Режим Папка -->
-        <section id="folderSection" class="active">
-          <div class="row g-3 mb-3">
-            <div class="col-md-6">
-              <label class="form-label">Исходная папка</label>
-              <div class="input-group">
-                <input type="text" id="sourceFolder" class="form-control" placeholder="C:\путь\к\папке">
-                <button type="button" class="btn btn-outline-secondary" id="browseSource" title="Обзор"><i class="bi bi-folder2-open"></i></button>
-              </div>
-            </div>
-            <div class="col-md-6">
-              <label class="form-label">Папка сохранения</label>
-              <div class="input-group">
-                <input type="text" id="outputFolder" class="form-control" placeholder="C:\путь\для\результатов">
-                <button type="button" class="btn btn-outline-secondary" id="browseOutput" title="Обзор"><i class="bi bi-folder2-open"></i></button>
-              </div>
-            </div>
+        <div class="menu-wrap">
+          <button id="btnExport" class="btn btn-ghost btn-sm" type="button" aria-haspopup="true" aria-expanded="false">
+            <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+            <span>Экспорт</span>
+          </button>
+          <div class="menu" id="exportMenu" hidden role="menu">
+            <button type="button" role="menuitem" data-export="csv">CSV</button>
+            <button type="button" role="menuitem" data-export="xlsx">Excel</button>
+            <button type="button" role="menuitem" data-export="txt">Текст</button>
           </div>
-          <div class="d-flex gap-2">
-            <button type="button" class="btn btn-accent btn-lg" id="runFolder">
-              <i class="bi bi-play-fill me-2"></i>Запустить анализ папки
-            </button>
-            <button type="button" class="btn btn-outline-danger btn-lg d-none" id="stopFolder" title="Остановить и удалить созданные файлы">
-              <i class="bi bi-stop-fill me-2"></i>Остановить
-            </button>
-          </div>
-        </section>
-
-        <!-- Режим Один файл -->
-        <section id="fileSection">
-          <div class="drop-zone d-flex flex-column align-items-center justify-content-center p-4 mb-3" id="dropZone">
-            <i class="bi bi-cloud-upload mb-2"></i>
-            <span class="text-muted">Перетащите файл сюда или нажмите для выбора</span>
-            <small class="text-muted mt-1">.docx, .doc, .pdf</small>
-            <input type="file" id="fileInput" accept=".docx,.doc,.pdf" class="d-none">
-          </div>
-          <div id="singleFileResult" class="alert alert-light border d-none"></div>
-        </section>
-
-        <!-- Прогресс и лог (для режима папки) -->
-        <div id="progressSection" class="mt-4 d-none">
-          <div class="progress mb-2" style="height: 8px;">
-            <div id="progressBar" class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%"></div>
-          </div>
-          <div id="logSection">
-            <div class="d-flex justify-content-between align-items-center mb-2">
-              <span class="text-muted small">Лог выполнения</span>
-              <div class="btn-group btn-group-sm">
-                <button type="button" class="btn btn-outline-secondary" id="logReset" title="Сбросить">Сбросить</button>
-                <button type="button" class="btn btn-outline-secondary" id="logHide" title="Скрыть">Скрыть</button>
-              </div>
-            </div>
-            <div class="log-panel rounded" id="logPanel"></div>
-          </div>
-          <button type="button" class="btn btn-link btn-sm text-muted mt-2 d-none" id="logShow">Показать логи</button>
         </div>
       </div>
     </div>
 
-    <!-- Таблица результатов -->
-    <div class="card main-card" id="resultsCard">
-      <div class="card-header">
-        <div class="d-flex flex-column flex-md-row justify-content-between align-items-stretch align-items-md-center gap-3">
-          <h5 class="mb-0"><i class="bi bi-table me-2"></i>Результаты</h5>
-          <div class="results-toolbar d-flex flex-wrap align-items-center gap-3">
-            <div class="input-group input-group-sm results-search" style="min-width: 200px; max-width: 260px;">
-              <span class="input-group-text"><i class="bi bi-search"></i></span>
-              <input type="text" id="searchInput" class="form-control" placeholder="Поиск по имени или названию...">
-            </div>
-            <div class="d-flex align-items-center gap-2">
-              <span class="text-muted small">Фильтр:</span>
-              <div class="btn-group btn-group-sm">
-                <button type="button" class="btn btn-outline-secondary active" data-filter="all">Все</button>
-                <button type="button" class="btn btn-outline-secondary" data-filter="success">Прочитанные</button>
-                <button type="button" class="btn btn-outline-secondary" data-filter="error">Не прочитанные</button>
-              </div>
-            </div>
-            <div class="d-flex align-items-center gap-2">
-              <span class="text-muted small">Экспорт:</span>
-              <div class="btn-group btn-group-sm">
-                <button type="button" class="btn btn-outline-primary" id="exportCsv"><i class="bi bi-file-earmark-spreadsheet me-1"></i>CSV</button>
-                <button type="button" class="btn btn-outline-primary" id="exportExcel"><i class="bi bi-file-earmark-excel me-1"></i>Excel</button>
-              </div>
-            </div>
-            <button type="button" class="btn btn-outline-secondary btn-sm" id="resetResults" title="Сбросить результаты"><i class="bi bi-trash me-1"></i>Сбросить</button>
-          </div>
-        </div>
+    <div class="table-wrap">
+      <table class="table" id="resultsTable" hidden>
+        <thead>
+          <tr>
+            <th class="col-status"><button type="button" data-sort="status">Статус</button></th>
+            <th><button type="button" data-sort="relative_path">Документ</button></th>
+            <th class="col-ann"><button type="button" data-sort="title">Аннотация</button></th>
+            <th class="col-review">Проверка</th>
+            <th class="col-actions"><span class="sr-only">Действия</span></th>
+          </tr>
+        </thead>
+        <tbody id="resultsBody"></tbody>
+      </table>
+
+      <div class="empty" id="emptyState">
+        <svg class="icon empty-icon" aria-hidden="true"><use href="#i-file"></use></svg>
+        <p class="empty-title" id="emptyTitle">Пока нет результатов</p>
+        <p class="hint" id="emptyText">Выберите папку или файл и запустите обработку.</p>
       </div>
-      <div class="card-body overflow-auto">
-        <table class="table table-hover results-table" id="resultsTable">
-          <thead>
-            <tr>
-              <th data-sort="status">Статус</th>
-              <th data-sort="relative_path">Полный путь</th>
-              <th data-sort="title">Аннотация</th>
-              <th>Проверка</th>
-              <th>Действия</th>
-            </tr>
-          </thead>
-          <tbody id="resultsBody">
-            <tr><td colspan="4" class="text-muted text-center py-5">Результаты появятся после анализа</td></tr>
-          </tbody>
-        </table>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>Локальная Ollama · <span id="ollamaUrlFooter">—</span></span>
+    <span>Данные не покидают компьютер · v{{ version }}</span>
+  </footer>
+</main>
+
+<!-- Настройки -->
+<dialog id="settingsDialog" class="dialog dialog-lg" aria-labelledby="settingsTitle">
+  <div class="dialog-head">
+    <h2 id="settingsTitle">Настройки</h2>
+    <button class="icon-btn" type="button" data-close aria-label="Закрыть">
+      <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+    </button>
+  </div>
+  <div class="dialog-tabs" role="tablist">
+    <button type="button" class="is-active" data-stab="params" role="tab">Параметры</button>
+    <button type="button" data-stab="prompts" role="tab">Промпты</button>
+  </div>
+  <div class="dialog-body">
+    <div id="settingsParams">
+      <div class="grid-2">
+        <label class="field">
+          <span>Максимальная длина аннотации</span>
+          <div class="input-suffix">
+            <input id="maxAnnotationChars" type="number" min="200" max="4000" step="100">
+            <span>симв.</span>
+          </div>
+        </label>
+        <label class="field">
+          <span>Попыток проверки</span>
+          <input id="maxReviewIterations" type="number" min="1" max="5" step="1">
+        </label>
+        <label class="field">
+          <span>Размер фрагмента</span>
+          <div class="input-suffix">
+            <input id="chunkChars" type="number" min="1000" max="20000" step="500">
+            <span>симв.</span>
+          </div>
+        </label>
+        <label class="field">
+          <span>Максимум фрагментов</span>
+          <input id="maxChunks" type="number" min="1" max="200" step="1">
+        </label>
+      </div>
+      <p class="hint">Длинные документы обрабатываются по фрагментам: конспект каждого, затем общая аннотация.</p>
+      <p class="hint">Параметры применяются к новым запускам и к кнопкам «Перегенерировать» и «Устранить».</p>
+    </div>
+
+    <div id="settingsPrompts" hidden>
+      <label class="field">
+        <span>Шаблон</span>
+        <select id="promptSelect"></select>
+      </label>
+      <p class="hint" id="promptMeta"></p>
+      <textarea id="promptText" class="textarea" rows="16" spellcheck="false" aria-label="Текст промпта"></textarea>
+      <div class="row-between">
+        <span class="hint" id="promptHint"></span>
+        <div class="actions">
+          <button id="btnResetPrompt" class="btn btn-ghost btn-sm" type="button">Сбросить</button>
+          <button id="btnSavePrompt" class="btn btn-primary btn-sm" type="button">Сохранить</button>
+        </div>
       </div>
     </div>
   </div>
+</dialog>
 
-  <!-- Модал обзора папок -->
-  <div class="modal fade" id="browseModal" tabindex="-1">
-    <div class="modal-dialog">
-      <div class="modal-content">
-        <div class="modal-header">
-          <h5 class="modal-title">Выбор папки</h5>
-          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-        </div>
-        <div class="modal-body">
-          <div class="mb-2 d-flex gap-2">
-            <input type="text" id="browsePath" class="form-control" placeholder="Путь">
-            <button type="button" class="btn btn-accent" id="selectFolderBtn">Выбрать эту папку</button>
-          </div>
-          <div class="list-group" id="browseList" style="max-height: 300px; overflow-y: auto;"></div>
-        </div>
-      </div>
-    </div>
+<!-- Выбор папки -->
+<dialog id="browseDialog" class="dialog" aria-labelledby="browseTitle">
+  <div class="dialog-head">
+    <h2 id="browseTitle">Выбор папки</h2>
+    <button class="icon-btn" type="button" data-close aria-label="Закрыть">
+      <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+    </button>
   </div>
+  <div class="dialog-body">
+    <div class="input-group">
+      <button id="browseUp" class="icon-btn" type="button" title="На уровень выше" aria-label="На уровень выше">
+        <svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg>
+      </button>
+      <input id="browsePath" type="text" spellcheck="false" autocomplete="off" aria-label="Путь">
+      <button id="browseGo" class="btn btn-ghost btn-sm" type="button">Перейти</button>
+    </div>
+    <div id="browseList" class="browse-list"></div>
+    <p class="hint" id="browseError"></p>
+  </div>
+  <div class="dialog-foot">
+    <button id="browseSelect" class="btn btn-primary" type="button">Выбрать эту папку</button>
+  </div>
+</dialog>
 
-  <script src="/static/js/bootstrap.bundle.min.js"></script>
-  <script src="/static/app.js?v=300"></script>
+<!-- Отчёт проверки -->
+<dialog id="reviewDialog" class="dialog" aria-labelledby="reviewTitle">
+  <div class="dialog-head">
+    <h2 id="reviewTitle">Проверка аннотации</h2>
+    <button class="icon-btn" type="button" data-close aria-label="Закрыть">
+      <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+    </button>
+  </div>
+  <div class="dialog-body">
+    <div id="reviewStatus" class="review-status"></div>
+    <pre id="reviewReport" class="report"></pre>
+  </div>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script src="/static/app.js?v={{ version }}"></script>
 </body>
 </html>

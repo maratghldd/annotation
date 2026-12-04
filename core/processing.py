@@ -1,89 +1,206 @@
-"""Модуль для обработки документов (чтение, конвертация)."""
-import os
+"""Чтение и подготовка документов: .docx, .doc, .pdf."""
+from __future__ import annotations
+
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
-from typing import Optional, List, Callable
+from typing import Callable, Iterator, List, Optional, Union
+
 from docx import Document
-import fitz
+from docx.document import Document as DocxDocument
+from docx.oxml.ns import qn
+from docx.table import Table
+from docx.text.paragraph import Paragraph
+
+from .errors import PipelineError
+from .text import normalize_text
+
+SUPPORTED_EXTENSIONS = (".docx", ".doc", ".pdf")
+
+_LIBREOFFICE_CANDIDATES = (
+    r"C:\Program Files\LibreOffice\program\soffice.exe",
+    r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+    "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+    "/usr/bin/soffice",
+    "/usr/local/bin/soffice",
+    "/usr/lib/libreoffice/program/soffice",
+)
+
+
+def find_libreoffice() -> Optional[str]:
+    """Ищет исполняемый файл LibreOffice."""
+    for candidate in _LIBREOFFICE_CANDIDATES:
+        if Path(candidate).exists():
+            return candidate
+    found = shutil.which("soffice") or shutil.which("libreoffice")
+    return found
+
+
+def _iter_blocks(document: DocxDocument) -> Iterator[Union[Paragraph, Table]]:
+    """Идёт по телу документа в исходном порядке: абзацы и таблицы."""
+    body = document.element.body
+    for child in body.iterchildren():
+        if child.tag == qn("w:p"):
+            yield Paragraph(child, document)
+        elif child.tag == qn("w:tbl"):
+            yield Table(child, document)
 
 
 class DocumentProcessor:
-    """Обработка документов: конвертация, чтение текста."""
-    
-    def __init__(self, log_callback: Optional[Callable[[str], None]] = None):
-        self.libreoffice_path = self._find_libreoffice()
-        self._log = log_callback or print
+    def __init__(
+        self,
+        log: Optional[Callable[[str], None]] = None,
+        max_pdf_pages: int = 50,
+    ) -> None:
+        self._log = log or (lambda message: None)
+        self.max_pdf_pages = max_pdf_pages
+        self.libreoffice_path = find_libreoffice()
 
-    def _find_libreoffice(self) -> Optional[str]:
-        paths = [
-            "/Applications/LibreOffice.app/Contents/MacOS/soffice",
-            r"C:\Program Files\LibreOffice\program\soffice.exe",
-            r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
-        ]
-        for path in paths:
-            if Path(path).exists():
-                return path
-        return None
+    # ------------------------------------------------------------ Поиск файлов
 
-    def find_all_files(self, folder: str) -> List[Path]:
-        """Найти все поддерживаемые файлы в папке рекурсивно."""
-        files = []
-        root = Path(folder)
-        for ext in ['*.docx', '*.doc', '*.pdf']:
-            files.extend(root.rglob(ext))
+    @staticmethod
+    def find_files(root: Path) -> List[Path]:
+        """Все поддерживаемые документы в папке, включая вложенные."""
+        files: List[Path] = []
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            if any(part.startswith(".") for part in path.relative_to(root).parts):
+                continue
+            if path.name.startswith("~$"):
+                continue
+            if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+                continue
+            files.append(path)
+        files.sort(key=lambda item: str(item.relative_to(root)).casefold())
         return files
 
-    def process_file(self, file_path: Path, output_dir: Path) -> Optional[Path]:
-        """Конвертировать файл в docx если нужно."""
-        suffix = file_path.suffix.lower()
-        if suffix == '.docx':
-            dest = output_dir / file_path.name
-            shutil.copy2(file_path, dest)
-            return dest
-        elif suffix == '.doc':
-            return self._convert_doc_to_docx(file_path, output_dir)
-        elif suffix == '.pdf':
-            return self._convert_pdf_to_docx(file_path, output_dir)
-        return None
+    # ------------------------------------------------------------ Подготовка
 
-    def _convert_doc_to_docx(self, doc_path: Path, output_dir: Path) -> Optional[Path]:
+    def prepare(self, source: Path, target_root: Path, relative: Path) -> Path:
+        """Копирует/конвертирует документ в target_root, сохраняя структуру папок."""
+        relative = Path(relative)
+        destination_dir = target_root / relative.parent
+        destination_dir.mkdir(parents=True, exist_ok=True)
+        destination = destination_dir / (relative.stem + ".docx")
+
+        if source.resolve() == destination.resolve():
+            return source
+
+        suffix = source.suffix.lower()
+        if suffix == ".docx":
+            shutil.copy2(source, destination)
+            return destination
+        if suffix == ".doc":
+            return self._convert_doc(source, destination)
+        if suffix == ".pdf":
+            return self._convert_pdf(source, destination)
+        raise PipelineError(f"Формат {suffix or 'без расширения'} не поддерживается.")
+
+    def _convert_doc(self, source: Path, destination: Path) -> Path:
         if not self.libreoffice_path:
-            self._log(f"LibreOffice не найден, пропускаем {doc_path.name}")
-            return None
-        output_path = output_dir / doc_path.with_suffix('.docx').name
+            raise PipelineError(
+                "Для .doc нужен LibreOffice, но он не найден. "
+                "Установите LibreOffice или сохраните документ как .docx."
+            )
+        # Отдельный профиль LibreOffice: не конфликтует с уже открытым офисом.
+        profile_dir = Path(tempfile.mkdtemp(prefix="annotator-lo-"))
         try:
-            subprocess.run([
-                self.libreoffice_path,
-                '--headless', '--convert-to', 'docx',
-                '--outdir', str(output_dir), str(doc_path)
-            ], check=True, capture_output=True, timeout=60)
-            return output_path
-        except Exception:
-            return None
+            completed = subprocess.run(
+                [
+                    self.libreoffice_path,
+                    "--headless",
+                    f"-env:UserInstallation={profile_dir.as_uri()}",
+                    "--convert-to",
+                    "docx",
+                    "--outdir",
+                    str(destination.parent),
+                    str(source),
+                ],
+                check=False,
+                capture_output=True,
+                timeout=180,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise PipelineError("LibreOffice не успел сконвертировать .doc за 3 минуты.") from error
+        except OSError as error:
+            raise PipelineError(f"Не удалось запустить LibreOffice: {error}") from error
+        finally:
+            shutil.rmtree(profile_dir, ignore_errors=True)
 
-    def _convert_pdf_to_docx(self, pdf_path: Path, output_dir: Path) -> Optional[Path]:
-        output_path = output_dir / pdf_path.with_suffix('.docx').name
+        if not destination.exists():
+            detail = (completed.stderr or b"").decode("utf-8", "replace").strip()
+            raise PipelineError(
+                "LibreOffice не смог преобразовать .doc в .docx."
+                + (f" Ответ: {detail[:200]}" if detail else "")
+            )
+        return destination
+
+    def _convert_pdf(self, source: Path, destination: Path) -> Path:
         try:
-            pdf = fitz.open(pdf_path)
-            text = []
-            for page_num in range(min(pdf.page_count, 30)):
-                page = pdf[page_num]
-                text.append(page.get_text())
+            import fitz  # PyMuPDF
+        except ImportError as error:  # pragma: no cover - зависит от окружения
+            raise PipelineError("Не установлен PyMuPDF: pip install pymupdf") from error
+
+        try:
+            pdf = fitz.open(source)
+        except Exception as error:
+            raise PipelineError(f"Не удалось открыть PDF: {error}") from error
+
+        try:
+            total_pages = pdf.page_count
+            pages = min(total_pages, self.max_pdf_pages)
+            if pages < total_pages:
+                self._log(
+                    f"PDF содержит {total_pages} стр., обработаны первые {pages}."
+                )
+            page_texts: List[str] = []
+            for index in range(pages):
+                text = pdf[index].get_text("text")
+                if text and text.strip():
+                    page_texts.append(text.strip())
+        finally:
             pdf.close()
-            if text:
-                doc = Document()
-                doc.add_paragraph("\n".join(text))
-                doc.save(output_path)
-                return output_path
-            return None
-        except Exception:
-            return None
 
-    def read_text(self, docx_path: Path) -> str:
-        """Читать текст из docx файла."""
+        if not page_texts:
+            raise PipelineError("В PDF не найден текстовый слой (возможно, это сканы).")
+
+        document = Document()
+        document.add_paragraph("\n\n".join(page_texts))
+        document.save(str(destination))
+        return destination
+
+    # ------------------------------------------------------------ Чтение
+
+    @staticmethod
+    def extract_text(docx_path: Path) -> str:
+        """Извлекает текст с учётом таблиц (ячейки через « | »)."""
         try:
-            doc = Document(docx_path)
-            return "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
-        except Exception:
-            return ""
+            document = Document(str(docx_path))
+        except Exception as error:
+            raise PipelineError(f"Не удалось прочитать .docx: {error}") from error
+
+        blocks: List[str] = []
+        for block in _iter_blocks(document):
+            if isinstance(block, Paragraph):
+                text = block.text.strip()
+                if text:
+                    blocks.append(text)
+                continue
+
+            for row in block.rows:
+                cells: List[str] = []
+                for cell in row.cells:
+                    cell_text = " ".join(
+                        paragraph.text.strip()
+                        for paragraph in cell.paragraphs
+                        if paragraph.text.strip()
+                    )
+                    # Объединённые ячейки возвращаются повторно — пропускаем дубли.
+                    if cell_text and (not cells or cells[-1] != cell_text):
+                        cells.append(cell_text)
+                if cells:
+                    blocks.append(" | ".join(cells))
+
+        return normalize_text("\n\n".join(blocks))

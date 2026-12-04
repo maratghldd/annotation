@@ -1,1143 +1,1384 @@
-/** Document Analyzer - Web UI */
-const API = '/api';
+/* Аннотатор документов — клиент без зависимостей */
+(() => {
+  'use strict';
 
-// ============ Глобальное состояние ============
-let currentTaskId = null;
-let currentResults = [];
-let currentFilter = 'all';
-let sortColumn = 'original_name';
-let sortAsc = true;
-let availableModels = [];
-let currentPipelineConfig = {};
-let browseTarget = null;
-let browseModalInstance = null;
-let defaultPrompts = {};  // Стандартные промты
+  const KEY_THEME = 'annotator.theme';
+  const KEY_MODELS = 'annotator.models';
+  const KEY_PARAMS = 'annotator.params';
+  const KEY_TOGGLES = 'annotator.toggles';
+  const KEY_TASK = 'annotator.task';
 
-// ============ Утилиты ============
-function $(id) { return document.getElementById(id); }
+  const TERMINAL = ['completed', 'failed', 'cancelled'];
+  const STATUS_LABELS = {
+    queued: ['В очереди', 'is-accent'],
+    running: ['Обработка', 'is-accent'],
+    completed: ['Готово', 'is-ok'],
+    failed: ['Ошибка', 'is-err'],
+    cancelled: ['Остановлено', 'is-warn'],
+  };
+  const PROMPT_ORDER = ['translate', 'digest', 'annotate', 'review', 'fix'];
 
-function escapeHtml(s) {
-  if (!s) return '';
-  const d = document.createElement('div');
-  d.textContent = s;
-  return d.innerHTML;
-}
+  const state = {
+    config: null,
+    models: [],
+    loaded: new Set(),
+    connected: false,
+    connError: '',
+    taskId: null,
+    task: null,
+    pollTimer: null,
+    pollFailures: 0,
+    logOffset: 0,
+    results: [],
+    filter: 'all',
+    search: '',
+    sort: { key: 'relative_path', asc: true },
+    params: {},
+    prompts: null,
+    promptName: 'translate',
+    browse: { target: null, path: '', parent: null },
+  };
 
-function showValidationError(message) {
-  const errorMsg = $('validationError');
-  if (errorMsg) {
-    errorMsg.innerHTML = `
-      <div class="alert alert-danger alert-dismissible fade show" role="alert">
-        <strong>Ошибка:</strong> ${escapeHtml(message)}
-        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-      </div>
-    `;
-    errorMsg.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const $ = (id) => document.getElementById(id);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+  // --------------------------------------------------------------- утилиты
+
+  function icon(name, extra = '') {
+    return `<svg class="icon ${extra}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
   }
-}
 
-function clearValidationError() {
-  const errorMsg = $('validationError');
-  if (errorMsg) errorMsg.innerHTML = '';
-}
-
-function parseError(data) {
-  if (!data || !data.detail) return 'Неизвестная ошибка';
-  if (Array.isArray(data.detail)) {
-    return data.detail.map(e => typeof e === 'string' ? e : (e.msg || JSON.stringify(e))).join('; ');
+  function escapeHtml(value) {
+    return String(value === undefined || value === null ? '' : value).replace(
+      /[&<>"']/g,
+      (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]),
+    );
   }
-  if (typeof data.detail === 'string') return data.detail;
-  return JSON.stringify(data.detail);
-}
 
-// ============ Тема ============
-function initTheme() {
-  const savedTheme = localStorage.getItem('theme') || 'light';
-  setTheme(savedTheme);
-}
-
-function setTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  localStorage.setItem('theme', theme);
-  const icon = $('themeIcon');
-  if (icon) {
-    icon.className = theme === 'dark' ? 'bi bi-sun-fill' : 'bi bi-moon-fill';
-  }
-}
-
-function toggleTheme() {
-  const current = document.documentElement.getAttribute('data-theme');
-  setTheme(current === 'dark' ? 'light' : 'dark');
-}
-
-// ============ Загрузка моделей ============
-async function loadModels() {
-  console.log('[loadModels] starting...');
-  
-  // Показываем состояние "загрузка"
-  ['translateModel', 'annotateModel', 'reviewModel'].forEach(id => {
-    const sel = $(id);
-    if (sel) sel.innerHTML = '<option value="" disabled selected>Загрузка...</option>';
-  });
-
-  try {
-    // Добавляем timestamp чтобы избежать кэширования
-    const timestamp = new Date().getTime();
-    const res = await fetch(`${API}/models?t=${timestamp}`);
-    console.log('[loadModels] status:', res.status);
-
-    if (!res.ok) throw new Error('Сервер вернул ошибку: ' + res.status);
-
-    const data = await res.json();
-    console.log('[loadModels] моделей всего:', data.available_models?.length);
-    console.log('[loadModels] активных моделей:', data.active_models?.length);
-    console.log('[loadModels] текущий режим:', data.current_mode);
-
-    availableModels = data.available_models || [];
-    const activeModels = data.active_models || [];
-    currentPipelineConfig = data.pipeline_config || {};
-
-    // Устанавливаем переключатель режима согласно ответу сервера
-    const currentMode = data.current_mode || 'remote';
-    const modeRadio = document.querySelector(`input[name="ollamaMode"][value="${currentMode}"]`);
-    if (modeRadio) {
-      modeRadio.checked = true;
-      console.log('[loadModels] Режим установлен:', currentMode);
-    } else {
-      console.warn('[loadModels] Не найден radio для режима:', currentMode);
+  function readJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (error) {
+      return fallback;
     }
+  }
 
-    const populateSelect = (selectId) => {
-      const select = $(selectId);
-      if (!select) return;
-      
-      if (availableModels.length === 0) {
-        select.innerHTML = '<option value="" disabled selected>Нет доступных моделей</option>';
-        return;
-      }
-      
-      select.innerHTML = '<option value="" disabled selected>-- Выберите модель --</option>';
-      availableModels.forEach(model => {
-        const option = document.createElement('option');
-        option.value = model;
-        // Помечаем активные модели
-        if (activeModels.includes(model)) {
-          option.textContent = `✅ ${model}`;
-          option.style.fontWeight = 'bold';
-        } else {
-          option.textContent = `⚪ ${model}`;
-          option.style.color = '#999';
-        }
-        select.appendChild(option);
-      });
-      
-      // Добавляем легенду
-      const legend = select.parentElement.querySelector('.model-legend');
-      if (!legend) {
-        const legendDiv = document.createElement('div');
-        legendDiv.className = 'model-legend mt-1 text-muted small';
-        legendDiv.innerHTML = `<small>✅ Активна | ⚪ Не активна</small>`;
-        select.parentElement.appendChild(legendDiv);
-      }
+  function toInt(value, fallback, minimum, maximum) {
+    const parsed = Number.parseInt(value, 10);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(maximum, Math.max(minimum, parsed));
+  }
+
+  function formatNumber(value) {
+    return new Intl.NumberFormat('ru-RU').format(Number(value) || 0);
+  }
+
+  function formatDuration(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    if (total < 60) return `${total} с`;
+    const minutes = Math.floor(total / 60);
+    const rest = total % 60;
+    return `${minutes}:${String(rest).padStart(2, '0')}`;
+  }
+
+  function debounce(fn, delay) {
+    let timer = null;
+    return (...args) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fn(...args), delay);
     };
-
-    populateSelect('translateModel');
-    populateSelect('annotateModel');
-    populateSelect('reviewModel');
-
-    // Применяем конфигурацию pipeline
-    const enableTrans = $('enableTranslation');
-    if (enableTrans) enableTrans.checked = currentPipelineConfig.enable_translation !== false;
-    const enableRev = $('enableReview');
-    if (enableRev) enableRev.checked = currentPipelineConfig.enable_review !== false;
-
-  } catch (err) {
-    console.error('[loadModels] error:', err);
-    showValidationError('Не удалось загрузить список моделей: ' + err.message);
-    ['translateModel', 'annotateModel', 'reviewModel'].forEach(id => {
-      const sel = $(id);
-      if (sel) sel.innerHTML = '<option value="" disabled selected>Ошибка загрузки</option>';
-    });
   }
-}
-  
-// ============ Проверка подключения ============
-async function checkConnection() {
-  const statusDiv = $('connectionStatus');
-  if (!statusDiv) return;
-  
-  statusDiv.innerHTML = '<span class="badge bg-secondary"><i class="bi bi-hourglass-split me-1"></i>Проверка...</span>';
-  
-  try {
-    const res = await fetch(`${API}/test-connection`);
-    const data = await res.json();
-    if (data.connected) {
-      statusDiv.innerHTML = '<span class="badge bg-success"><i class="bi bi-check-circle me-1"></i>Подключено</span>';
-    } else {
-      statusDiv.innerHTML = '';
+
+  async function api(path, options = {}) {
+    const init = { method: options.method || 'GET', headers: {} };
+    if (options.json !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(options.json);
+    } else if (options.body) {
+      init.body = options.body;
     }
-  } catch (err) {
-    console.error('[checkConnection]:', err);
-    statusDiv.innerHTML = '';
-  }
-}
 
-// ============ Валидация моделей ============
-function validateModels() {
-  const translateModel = $('translateModel')?.value;
-  const annotateModel = $('annotateModel')?.value;
-  const reviewModel = $('reviewModel')?.value;
-
-  const errors = [];
-  if (!translateModel) errors.push('Модель перевода');
-  if (!annotateModel) errors.push('Модель аннотирования');
-  if (!reviewModel) errors.push('Модель проверки');
-
-  if (errors.length > 0) {
-    showValidationError('Выберите модели: ' + errors.join(', '));
-    return false;
-  }
-  clearValidationError();
-  return true;
-}
-  
-// ============ Обзор папок ============
-function initBrowseModal() {
-  if (!browseModalInstance) {
-    const modalEl = $('browseModal');
-    if (modalEl) browseModalInstance = new bootstrap.Modal(modalEl);
-  }
-  return browseModalInstance;
-}
-
-async function loadBrowse(path = '') {
-  try {
-    const res = await fetch(`${API}/browse?path=${encodeURIComponent(path)}`);
-    const data = await res.json();
-    $('browsePath').value = data.path;
-    const list = $('browseList');
-    list.innerHTML = '';
-    
-    if (path) {
-      const parent = document.createElement('a');
-      parent.href = '#';
-      parent.className = 'list-group-item list-group-item-action';
-      parent.textContent = '.. (на уровень выше)';
-      parent.onclick = (e) => {
-        e.preventDefault();
-        const parts = data.path.replace(/\\/g, '/').split('/').filter(Boolean);
-        if (parts.length > 1) parts.pop();
-        else if (parts.length === 1 && parts[0].length > 2) parts.length = 0;
-        const parentPath = parts.length ? parts.join('/').replace(/^\/([a-zA-Z])/, '$1:\\').replace(/\//g, '\\') : '';
-        loadBrowse(parentPath || undefined);
-      };
-      list.appendChild(parent);
+    let response;
+    try {
+      response = await fetch(path, init);
+    } catch (error) {
+      throw new Error('Не удалось связаться с сервером. Приложение запущено?');
     }
-    
-    data.items.forEach(item => {
-      const a = document.createElement('a');
-      a.href = '#';
-      a.className = 'list-group-item list-group-item-action d-flex align-items-center';
-      a.innerHTML = `<i class="bi bi-${item.is_dir ? 'folder-fill text-warning' : 'file-earmark'} me-2"></i>${escapeHtml(item.name)}`;
-      a.onclick = (e) => {
-        e.preventDefault();
-        if (item.is_dir) loadBrowse(item.path);
-      };
-      list.appendChild(a);
-    });
-  } catch (err) {
-    console.error('[loadBrowse]:', err);
-    showValidationError('Не удалось загрузить список папок');
+
+    const text = await response.text();
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch (error) {
+        data = null;
+      }
+    }
+
+    if (!response.ok) {
+      const detail = data && data.detail ? data.detail : `Ошибка ${response.status}`;
+      throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    }
+    return data;
   }
-}
 
-// ============ Анализ папки ============
-async function runFolderAnalysis() {
-  const source = $('sourceFolder').value.trim().replace(/^["']|["']$/g, '');
-  const output = $('outputFolder').value.trim().replace(/^["']|["']$/g, '');
-  if (!source) return showValidationError('Укажите исходную папку');
-  if (!output) return showValidationError('Укажите папку для сохранения');
-  if (!validateModels()) return;
+  function toast(message, variant = 'info', timeout = 4200) {
+    const container = $('toasts');
+    const icons = { success: 'check', error: 'alert', warn: 'alert', info: 'info' };
+    const element = document.createElement('div');
+    element.className = `toast toast--${variant}`;
+    element.innerHTML = `${icon(icons[variant] || 'info')}<span>${escapeHtml(message)}</span>`;
+    container.appendChild(element);
 
-  const btn = $('runFolder');
-  const stopBtn = $('stopFolder');
-  btn.disabled = true;
-  stopBtn.classList.remove('d-none');
-  $('progressSection').classList.remove('d-none');
-  $('logSection').classList.remove('d-none');
-  $('logShow').classList.add('d-none');
-  $('logPanel').innerHTML = '';
-  $('progressBar').style.width = '0%';
-  $('progressBar').classList.add('progress-bar-animated');
+    while (container.children.length > 4) {
+      container.removeChild(container.firstElementChild);
+    }
 
-  try {
-    // Получаем выбранный режим
-    const ollamaMode = document.querySelector('input[name="ollamaMode"]:checked')?.value || 'remote';
-    
-    const res = await fetch(`${API}/analyze-folder`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        source_folder: source,
-        output_folder: output,
-        translate_model: $('translateModel').value,
-        annotate_model: $('annotateModel').value,
-        review_model: $('reviewModel').value,
+    setTimeout(() => {
+      element.style.opacity = '0';
+      element.style.transform = 'translateY(4px)';
+      setTimeout(() => element.remove(), 180);
+    }, timeout);
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (error) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch (copyError) {
+        ok = false;
+      }
+      area.remove();
+      return ok;
+    }
+  }
+
+  // ----------------------------------------------------------------- тема
+
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem(KEY_THEME, theme);
+    const use = document.querySelector('#btnTheme use');
+    if (use) use.setAttribute('href', theme === 'dark' ? '#i-sun' : '#i-moon');
+  }
+
+  function initTheme() {
+    const saved = localStorage.getItem(KEY_THEME);
+    const preferred = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+      ? 'dark'
+      : 'light';
+    applyTheme(saved || preferred);
+  }
+
+  function toggleTheme() {
+    applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  }
+
+  // ------------------------------------------------------------- конфигурация
+
+  async function loadConfig() {
+    try {
+      state.config = await api('/api/config');
+    } catch (error) {
+      toast(error.message, 'error', 7000);
+      state.config = {
+        ollama_url: 'http://127.0.0.1:11434',
+        max_upload_mb: 50,
+        supported_extensions: ['.docx', '.doc', '.pdf'],
+        defaults: {
+          enable_translation: true,
+          enable_review: true,
+          max_annotation_chars: 800,
+          max_review_iterations: 2,
+          chunk_chars: 6000,
+          max_chunks: 12,
+        },
+        limits: {},
+      };
+    }
+
+    const savedParams = readJson(KEY_PARAMS, {});
+    state.params = { ...(state.config.defaults || {}), ...(savedParams || {}) };
+
+    $('maxAnnotationChars').value = state.params.max_annotation_chars;
+    $('maxReviewIterations').value = state.params.max_review_iterations;
+    $('chunkChars').value = state.params.chunk_chars;
+    $('maxChunks').value = state.params.max_chunks;
+    $('maxUploadHint').textContent = state.config.max_upload_mb;
+    $('ollamaUrlFooter').textContent = state.config.ollama_url;
+
+    const toggles = readJson(KEY_TOGGLES, null);
+    $('enableTranslation').checked = toggles
+      ? Boolean(toggles.enable_translation)
+      : state.params.enable_translation !== false;
+    $('enableReview').checked = toggles
+      ? Boolean(toggles.enable_review)
+      : state.params.enable_review !== false;
+  }
+
+  function saveParams() {
+    state.params = {
+      ...state.params,
+      max_annotation_chars: toInt($('maxAnnotationChars').value, 800, 200, 4000),
+      max_review_iterations: toInt($('maxReviewIterations').value, 2, 1, 5),
+      chunk_chars: toInt($('chunkChars').value, 6000, 1000, 20000),
+      max_chunks: toInt($('maxChunks').value, 40, 1, 200),
+    };
+    localStorage.setItem(KEY_PARAMS, JSON.stringify(state.params));
+  }
+
+  function saveToggles() {
+    localStorage.setItem(
+      KEY_TOGGLES,
+      JSON.stringify({
         enable_translation: $('enableTranslation').checked,
         enable_review: $('enableReview').checked,
-        mode: ollamaMode,  // Передаем режим
-        // Параметры из режима разработчика
-        max_annotation_chars: parseInt($('maxAnnotationChars').value) || 800,
-        max_review_iterations: parseInt($('maxReviewIterations').value) || 2
-      })
+      }),
+    );
+  }
+
+  // -------------------------------------------------------------- модели
+
+  async function refreshModels(notify = false) {
+    const pill = $('connPill');
+    pill.className = 'pill is-busy';
+    $('connText').textContent = 'Проверка…';
+
+    try {
+      const data = await api('/api/models');
+      state.models = data.models || [];
+      state.loaded = new Set(data.loaded || []);
+      state.connected = true;
+      state.connError = '';
+      renderModelSelects();
+      updateConnectionPill();
+      if (notify) toast(`Найдено моделей: ${state.models.length}`, 'success', 2200);
+    } catch (error) {
+      state.models = [];
+      state.loaded = new Set();
+      state.connected = false;
+      state.connError = error.message;
+      renderModelSelects();
+      updateConnectionPill();
+      if (notify) toast(error.message, 'error', 7000);
+    }
+  }
+
+  function updateConnectionPill() {
+    const pill = $('connPill');
+    const ok = state.connected;
+    pill.className = `pill ${ok ? 'is-ok' : 'is-err'}`;
+    $('connText').textContent = ok ? `${state.models.length} моделей` : 'Ollama недоступна';
+    pill.title = ok
+      ? `Подключено: ${state.config ? state.config.ollama_url : ''}`
+      : state.connError || 'Нет подключения к Ollama';
+
+    let hint = '';
+    if (!ok) {
+      hint = 'Запустите Ollama: ollama serve — затем нажмите «Обновить».';
+    } else if (!state.models.length) {
+      hint = 'Модели не найдены. Скачайте: ollama pull qwen2.5:7b';
+    } else if (state.loaded.size) {
+      hint = `В памяти: ${state.loaded.size}`;
+    }
+    $('modelsHint').textContent = hint;
+  }
+
+  function renderModelSelects() {
+    const ids = ['translateModel', 'annotateModel', 'reviewModel'];
+    const saved = readJson(KEY_MODELS, {});
+    const keys = { translateModel: 'translate', annotateModel: 'annotate', reviewModel: 'review' };
+
+    ids.forEach((id) => {
+      const select = $(id);
+      const previous = select.value || (saved ? saved[keys[id]] : '') || '';
+      select.innerHTML = '';
+
+      if (!state.connected) {
+        const option = new Option('Ollama недоступна', '');
+        option.disabled = true;
+        option.selected = true;
+        select.appendChild(option);
+        select.disabled = true;
+        return;
+      }
+
+      select.disabled = false;
+      if (!state.models.length) {
+        const option = new Option('Нет доступных моделей', '');
+        option.disabled = true;
+        option.selected = true;
+        select.appendChild(option);
+        return;
+      }
+
+      const placeholder = new Option('Выберите модель', '');
+      placeholder.disabled = true;
+      placeholder.selected = true;
+      select.appendChild(placeholder);
+
+      state.models.forEach((model) => {
+        const label = model.name + (model.loaded ? ' · в памяти' : '');
+        const option = new Option(label, model.name);
+        select.appendChild(option);
+      });
+
+      if (previous && state.models.some((model) => model.name === previous)) {
+        select.value = previous;
+      }
     });
-    const data = await res.json();
-    
-    if (!res.ok) {
-      showValidationError(parseError(data));
-      btn.disabled = false;
-      stopBtn.classList.add('d-none');
-      return;
-    }
-    
-    currentTaskId = data.task_id;
+  }
 
-    // WebSocket для логов
-    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${location.host}/ws/logs/${data.task_id}`);
-    ws.onmessage = (ev) => {
-      const div = $('logPanel');
-      const line = document.createElement('div');
-      line.className = 'log-line';
-      line.textContent = ev.data;
-      div.appendChild(line);
-      div.scrollTop = div.scrollHeight;
+  function collectModels() {
+    return {
+      translate_model: $('translateModel').value,
+      annotate_model: $('annotateModel').value,
+      review_model: $('reviewModel').value,
     };
-
-    // Опрос статуса
-    const checkStatus = setInterval(async () => {
-      try {
-        const s = await fetch(`${API}/status/${currentTaskId}`);
-        const st = await s.json();
-        if (['completed', 'failed', 'cancelled'].includes(st.status)) {
-          clearInterval(checkStatus);
-          ws.close();
-          btn.disabled = false;
-          stopBtn.classList.add('d-none');
-          $('progressBar').style.width = st.status === 'cancelled' ? '0%' : '100%';
-          $('progressBar').classList.remove('progress-bar-animated');
-          setTimeout(() => $('progressSection').classList.add('d-none'), 1000);
-          
-          if (st.status === 'completed') await loadResults(currentTaskId);
-          if (st.status === 'cancelled') {
-            currentTaskId = null;
-            currentResults = [];
-            renderTable([]);
-          }
-        }
-      } catch (e) {
-        console.error('[checkStatus]:', e);
-      }
-    }, 1000);
-    
-  } catch (err) {
-    showValidationError(err.message);
-    btn.disabled = false;
-    stopBtn.classList.add('d-none');
-  }
-}
-
-// ============ Остановка анализа ============
-async function stopFolderAnalysis() {
-  if (!currentTaskId) return;
-  
-  const taskIdToCancel = currentTaskId;
-  
-  // МГНОВЕННО сбрасываем UI — не ждём backend
-  currentTaskId = null;
-  $('runFolder').disabled = false;
-  $('stopFolder').classList.add('d-none');
-  $('stopFolder').disabled = false;
-  $('stopFolder').innerHTML = '<i class="bi bi-stop-fill me-2"></i>Остановить';
-  $('progressSection').classList.add('d-none');
-  
-  // Добавляем запись в лог
-  const logPanel = $('logPanel');
-  if (logPanel) {
-    const line = document.createElement('div');
-    line.className = 'log-line';
-    line.textContent = '⏹ Остановлено пользователем';
-    logPanel.appendChild(line);
-    logPanel.scrollTop = logPanel.scrollHeight;
-  }
-  
-  // Отправляем запрос отмены в фоне (не ждём ответа — fire and forget)
-  fetch(`${API}/cancel-task`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ task_id: taskIdToCancel })
-  }).catch(() => {});
-}
-
-// ============ Анализ одного файла ============
-async function handleFile(file) {
-  if (!validateModels()) return;
-  
-  // Получаем выбранный режим
-  const ollamaMode = document.querySelector('input[name="ollamaMode"]:checked')?.value || 'remote';
-  
-  const ext = (file.name || '').toLowerCase();
-  if (!['.docx', '.doc', '.pdf'].some(e => ext.endsWith(e))) {
-    return showValidationError('Поддерживаются только .docx, .doc, .pdf');
   }
 
-  const fd = new FormData();
-  fd.append('file', file);
-  fd.append('translate_model', $('translateModel').value);
-  fd.append('annotate_model', $('annotateModel').value);
-  fd.append('review_model', $('reviewModel').value);
-  fd.append('mode', ollamaMode);  // Передаем режим
-  // Передаём параметры из режима разработчика
-  fd.append('max_annotation_chars', $('maxAnnotationChars').value || 800);
-  fd.append('max_review_iterations', $('maxReviewIterations').value || 2);
-
-  const resultDiv = $('singleFileResult');
-  resultDiv.classList.remove('d-none', 'alert-success', 'alert-danger', 'alert-warning');
-  resultDiv.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Анализ...';
-
-  try {
-    const res = await fetch(`${API}/analyze-file`, { method: 'POST', body: fd });
-    const data = await res.json();
-    
-    if (!res.ok) {
-      const errorMsg = parseError(data);
-      showValidationError(errorMsg);
-      resultDiv.innerHTML = 'Ошибка: ' + escapeHtml(errorMsg);
-      resultDiv.classList.add('alert-danger');
-      return;
+  function validateModels() {
+    if (!state.connected) {
+      toast('Ollama недоступна. Запустите её и обновите список моделей.', 'error', 6000);
+      return false;
     }
+    const models = collectModels();
+    const missing = [];
+    if (!models.translate_model) missing.push('перевод');
+    if (!models.annotate_model) missing.push('аннотирование');
+    if (!models.review_model) missing.push('проверка');
+    if (missing.length) {
+      toast(`Выберите модели: ${missing.join(', ')}.`, 'warn', 5000);
+      return false;
+    }
+    return true;
+  }
 
-    let attempts = 0;
-    const poll = async () => {
-      const s = await fetch(`${API}/status/${data.task_id}`);
-      const st = await s.json();
-      if (st.status === 'completed') {
-        const r = await fetch(`${API}/results/${data.task_id}`);
-        const rj = await r.json();
-        const row = rj.results[0];
-        currentTaskId = data.task_id;
-        currentResults = rj.results;
-        renderTable(currentResults);
-        resultDiv.innerHTML = `<strong>${escapeHtml(row.original_name)}</strong>: готово`;
-        resultDiv.classList.add(row.status === 'success' ? 'alert-success' : 'alert-danger');
-        return;
-      }
-      if (st.status === 'failed') {
-        resultDiv.innerHTML = 'Ошибка анализа';
-        resultDiv.classList.add('alert-danger');
-        return;
-      }
-      attempts++;
-      if (attempts < 600) setTimeout(poll, 500);
-      else resultDiv.innerHTML = '⏱ Таймаут ожидания';
+  function saveModelSelection() {
+    localStorage.setItem(
+      KEY_MODELS,
+      JSON.stringify({
+        translate: $('translateModel').value,
+        annotate: $('annotateModel').value,
+        review: $('reviewModel').value,
+      }),
+    );
+  }
+
+  function collectOptions() {
+    const defaults = (state.config && state.config.defaults) || {};
+    return {
+      enable_translation: $('enableTranslation').checked,
+      enable_review: $('enableReview').checked,
+      max_annotation_chars: toInt(
+        state.params.max_annotation_chars,
+        defaults.max_annotation_chars || 800,
+        200,
+        4000,
+      ),
+      max_review_iterations: toInt(
+        state.params.max_review_iterations,
+        defaults.max_review_iterations || 2,
+        1,
+        5,
+      ),
+      chunk_chars: toInt(state.params.chunk_chars, defaults.chunk_chars || 6000, 1000, 20000),
+      max_chunks: toInt(state.params.max_chunks, defaults.max_chunks || 12, 1, 200),
     };
+  }
+
+  // --------------------------------------------------------------- задачи
+
+  function isTaskActive() {
+    return Boolean(state.task && !TERMINAL.includes(state.task.status));
+  }
+
+  function setBusy(busy) {
+    $('btnRunFolder').disabled = busy;
+    $('dropzone').classList.toggle('is-disabled', busy);
+  }
+
+  function showTaskCard(task) {
+    state.task = task;
+    $('taskCard').hidden = false;
+    $('taskTitle').textContent = task.kind === 'file' ? 'Обработка файла' : 'Обработка папки';
+    $('logPanel').textContent = '';
+    $('logWrap').hidden = true;
+    $('btnToggleLog').setAttribute('aria-expanded', 'false');
+    $('btnStop').hidden = false;
+    $('btnStop').disabled = false;
+    $('taskSpinner').hidden = false;
+  }
+
+  function beginTask(task) {
+    state.taskId = task.id;
+    localStorage.setItem(KEY_TASK, task.id);
+    state.logOffset = 0;
+    state.pollFailures = 0;
+    state.results = [];
+    renderResults();
+    showTaskCard(task);
+    setBusy(true);
+    updateTask(task);
+    startPolling();
+    $('taskCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  async function resumeTask(snapshot) {
+    state.taskId = snapshot.id;
+    state.task = snapshot;
+    showTaskCard(snapshot);
+    appendLogs(snapshot.logs || []);
+    state.logOffset = snapshot.log_total || 0;
+    updateTask(snapshot);
+
+    if (!TERMINAL.includes(snapshot.status)) {
+      setBusy(true);
+      startPolling();
+      await loadResults();
+    } else {
+      await applyTerminalState(snapshot, true);
+    }
+  }
+
+  function startPolling() {
+    clearTimeout(state.pollTimer);
     poll();
-  } catch (err) {
-    resultDiv.innerHTML = 'Ошибка: ' + escapeHtml(err.message);
-    resultDiv.classList.add('alert-danger');
   }
-}
-  
-// ============ Результаты и таблица ============
-async function loadResults(taskId) {
-  const res = await fetch(`${API}/results/${taskId}`);
-  const data = await res.json();
-  currentTaskId = taskId;
-  currentResults = data.results || [];
-  renderTable(currentResults);
-}
 
-function getReviewBadge(status) {
-  if (status === 'passed') return '<span class="badge bg-success">✓ Проверена</span>';
-  if (status === 'warnings') return '<span class="badge bg-warning text-dark">⚠ Замечания</span>';
-  if (status === 'failed') return '<span class="badge bg-danger">✗ Проблемы</span>';
-  return '<span class="badge bg-secondary">–</span>';
-}
+  async function poll() {
+    if (!state.taskId) return;
+    const taskId = state.taskId;
 
-function renderTable(results) {
-  const filter = currentFilter;
-  const search = $('searchInput')?.value || '';
-  
-  let rows = [...results];
-  if (filter === 'success') rows = rows.filter(r => r.status === 'success');
-  if (filter === 'error') rows = rows.filter(r => r.status !== 'success');
-  
-  const q = search.toLowerCase();
-  if (q) rows = rows.filter(r =>
-    (r.original_name || '').toLowerCase().includes(q) ||
-    (r.relative_path || '').toLowerCase().includes(q) ||
-    (r.title || '').toLowerCase().includes(q)
-  );
-  
-  rows.sort((a, b) => {
-    let va = a[sortColumn] || '';
-    let vb = b[sortColumn] || '';
-    if (sortColumn === 'status') { va = va === 'success' ? 1 : 0; vb = vb === 'success' ? 1 : 0; }
-    const c = String(va).localeCompare(String(vb), 'ru');
-    return sortAsc ? c : -c;
-  });
+    try {
+      const snapshot = await api(`/api/tasks/${taskId}?log_from=${state.logOffset}`);
+      if (state.taskId !== taskId) return;
+      state.pollFailures = 0;
+      state.logOffset = (snapshot.log_from || 0) + (snapshot.logs || []).length;
+      if (TERMINAL.includes(snapshot.status)) {
+        finishTask(snapshot);
+        return;
+      }
+      updateTask(snapshot);
+    } catch (error) {
+      state.pollFailures += 1;
+      if (state.pollFailures >= 5) {
+        toast('Связь с сервером потеряна. Обновите страницу.', 'error', 8000);
+        clearTimeout(state.pollTimer);
+        return;
+      }
+    }
 
-  const tbody = $('resultsBody');
-  if (rows.length === 0) {
-    const msg = results.length === 0 ? 'Результаты появятся после анализа' : 'Нет данных';
-    tbody.innerHTML = `<tr><td colspan="5" class="text-muted text-center py-5">${msg}</td></tr>`;
-    return;
+    state.pollTimer = setTimeout(poll, 900);
   }
-  
-  tbody.innerHTML = rows.map(r => {
-    const reviewBadge = getReviewBadge(r.review_status);
-    const fixButton = (r.review_status === 'warnings' || r.review_status === 'failed') && r.status === 'success'
-      ? `<button type="button" class="btn btn-sm btn-outline-success ms-1 fix-review-btn" data-file-name="${escapeHtml(r.file_name || '')}" data-original-name="${escapeHtml(r.original_name || '')}" title="Устранить замечания"><i class="bi bi-check2-square"></i> Устранить</button>`
+
+  function updateTask(snapshot) {
+    state.task = { ...(state.task || {}), ...snapshot };
+    const percent = Math.round((Number(snapshot.progress) || 0) * 100);
+    $('progressBar').style.width = `${percent}%`;
+    $('progressTrack').setAttribute('aria-valuenow', String(percent));
+    $('taskProgress').textContent = `${percent}%`;
+
+    let counts = '';
+    if (snapshot.total_files) {
+      counts = `Обработано ${snapshot.processed_files} из ${snapshot.total_files}`;
+    }
+    if (snapshot.cancel_requested && snapshot.status === 'running') {
+      counts = 'Останавливаю после текущего шага…';
+    }
+    $('taskCounts').textContent = counts;
+
+    const [label, variant] = STATUS_LABELS[snapshot.status] || ['—', ''];
+    $('taskState').className = `badge ${variant}`;
+    $('taskState').innerHTML = `<span class="dot"></span><span>${label}</span>`;
+
+    const active = snapshot.status === 'queued' || snapshot.status === 'running';
+    $('taskSpinner').hidden = !active;
+    $('btnStop').hidden = !active;
+    if (active) $('btnStop').disabled = Boolean(snapshot.cancel_requested);
+
+    appendLogs(snapshot.logs || []);
+  }
+
+  function appendLogs(lines) {
+    if (!lines || !lines.length) return;
+    const panel = $('logPanel');
+    const nearBottom = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 60;
+    const addition = lines.join('\n');
+    panel.textContent += (panel.textContent ? '\n' : '') + addition;
+    if (panel.textContent.length > 400000) {
+      panel.textContent = panel.textContent.slice(-300000);
+    }
+    if (nearBottom || $('logWrap').hidden === false) {
+      panel.scrollTop = panel.scrollHeight;
+    }
+  }
+
+  async function applyTerminalState(snapshot, silent = false) {
+    $('btnStop').hidden = true;
+    $('taskSpinner').hidden = true;
+    $('btnStop').disabled = true;
+    setBusy(false);
+
+    if (snapshot.status === 'completed') {
+      const errors = snapshot.error_count || 0;
+      const total = snapshot.success_count || 0;
+      if (!silent) {
+        toast(
+          errors
+            ? `Готово: ${total} успешно, ${errors} с ошибками.`
+            : `Обработка завершена: ${total} файл(ов).`,
+          errors ? 'warn' : 'success',
+        );
+      }
+      await loadResults();
+    } else if (snapshot.status === 'failed') {
+      if (!silent) {
+        toast(snapshot.error || 'Обработка завершилась ошибкой.', 'error', 8000);
+      }
+      await loadResults();
+    } else if (snapshot.status === 'cancelled') {
+      if (!silent) {
+        toast('Обработка остановлена, созданные файлы удалены.', 'warn', 5000);
+      }
+      state.results = [];
+      renderResults();
+      $('progressBar').style.width = '0%';
+      $('taskProgress').textContent = '0%';
+    }
+
+    if (snapshot.kind === 'file') {
+      updateFileStatus(snapshot);
+    }
+  }
+
+  async function finishTask(snapshot) {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+    updateTask(snapshot);
+    await applyTerminalState(snapshot);
+  }
+
+  async function stopTask() {
+    if (!state.taskId) return;
+    const button = $('btnStop');
+    button.disabled = true;
+    try {
+      const snapshot = await api(`/api/tasks/${state.taskId}/cancel`, { method: 'POST' });
+      updateTask(snapshot);
+      toast('Останавливаю после текущего шага модели…', 'info', 3000);
+    } catch (error) {
+      toast(error.message, 'error', 6000);
+      button.disabled = false;
+    }
+  }
+
+  function updateFileStatus(snapshot) {
+    const status = $('fileStatus');
+    if (!status) return;
+    status.hidden = false;
+
+    if (snapshot && snapshot.status === 'completed') {
+      if (state.results.length) {
+        const item = state.results[0];
+        const link = item.status === 'success'
+          ? ` <a href="/api/files/${encodeURIComponent(state.taskId)}/${encodeURIComponent(item.id)}" target="_blank" rel="noopener">открыть файл</a>`
+          : '';
+        status.innerHTML = `${icon('check')}<span>${escapeHtml(item.original_name || '')}: ${escapeHtml(item.title || '')}${link}</span>`;
+      } else {
+        status.innerHTML = `${icon('check')}<span>Обработка завершена</span>`;
+      }
+    } else if (snapshot && snapshot.status === 'failed') {
+      status.innerHTML = `${icon('alert')}<span>${escapeHtml(snapshot.error || 'Ошибка обработки')}</span>`;
+    } else if (snapshot && snapshot.status === 'cancelled') {
+      status.innerHTML = `${icon('info')}<span>Обработка остановлена</span>`;
+    }
+  }
+
+  // ------------------------------------------------------------- результаты
+
+  async function loadResults() {
+    if (!state.taskId) return;
+    try {
+      const data = await api(`/api/results/${state.taskId}`);
+      state.results = data.results || [];
+      renderResults();
+    } catch (error) {
+      toast(error.message, 'error', 6000);
+    }
+  }
+
+  function filteredResults() {
+    let rows = state.results.slice();
+    if (state.filter === 'success') rows = rows.filter((item) => item.status === 'success');
+    if (state.filter === 'error') rows = rows.filter((item) => item.status !== 'success');
+
+    const query = state.search.trim().toLowerCase();
+    if (query) {
+      rows = rows.filter((item) =>
+        [item.relative_path, item.original_name, item.title, item.error]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(query)),
+      );
+    }
+
+    const { key, asc } = state.sort;
+    rows.sort((a, b) => {
+      let left = a[key];
+      let right = b[key];
+      if (key === 'status') {
+        left = a.status === 'success' ? 0 : 1;
+        right = b.status === 'success' ? 0 : 1;
+      }
+      const comparison = typeof left === 'number' && typeof right === 'number'
+        ? left - right
+        : String(left || '').localeCompare(String(right || ''), 'ru', { numeric: true });
+      return asc ? comparison : -comparison;
+    });
+    return rows;
+  }
+
+  function reviewBadge(status) {
+    if (status === 'passed') return '<span class="badge is-ok"><span class="dot"></span>Пройдена</span>';
+    if (status === 'warnings') return '<span class="badge is-warn"><span class="dot"></span>Замечания</span>';
+    if (status === 'failed') return '<span class="badge is-err"><span class="dot"></span>Проблемы</span>';
+    return '<span class="badge"><span class="dot"></span>Не проводилась</span>';
+  }
+
+  function rowHtml(item) {
+    const path = item.relative_path || item.original_name || item.file_name || '';
+    const meta = [];
+    if (item.chars) meta.push(`${formatNumber(item.chars)} симв.`);
+    if (item.chunks > 1) meta.push(`${item.chunks} фрагм.`);
+    if (item.duration_s) meta.push(formatDuration(item.duration_s));
+
+    const error = item.status !== 'success'
+      ? `<div class="sub" style="color:var(--err)">${escapeHtml(item.error || 'Не удалось обработать')}</div>`
       : '';
-    
-    // Отображаем относительный путь если есть, иначе имя файла
-    const displayName = r.relative_path || r.original_name || r.file_name || '';
-    
-    return `<tr data-file="${(r.file_name || r.original_name || '').replace(/"/g, '&quot;')}">
-      <td><span class="status-${r.status === 'success' ? 'ok' : 'err'}">${r.status === 'success' ? 'Прочитан' : 'Не прочитан'}</span></td>
-      <td><span title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span></td>
-      <td>
-        <span class="editable-title" contenteditable="true" data-file-name="${escapeHtml(r.file_name || '')}" data-original-name="${escapeHtml(r.original_name || '')}">${escapeHtml(r.title || '')}</span>
-        <button type="button" class="btn btn-sm btn-outline-primary ms-1 save-title-btn d-none" title="Сохранить"><i class="bi bi-check"></i></button>
+
+    const status = item.status === 'success'
+      ? '<span class="badge is-ok"><span class="dot"></span>Готово</span>'
+      : '<span class="badge is-err"><span class="dot"></span>Ошибка</span>';
+
+    const open = item.status === 'success'
+      ? `<a class="icon-btn" href="/api/files/${encodeURIComponent(state.taskId)}/${encodeURIComponent(item.id)}" target="_blank" rel="noopener" title="Открыть файл" aria-label="Открыть файл">${icon('external')}</a>`
+      : '';
+    const info = item.review_report
+      ? `<button class="icon-btn" type="button" data-action="review" title="Отчёт проверки" aria-label="Отчёт проверки">${icon('info')}</button>`
+      : '';
+    const fix = (item.review_status === 'warnings' || item.review_status === 'failed') && item.status === 'success'
+      ? `<button class="icon-btn" type="button" data-action="fix" title="Устранить замечания" aria-label="Устранить замечания">${icon('check')}</button>`
+      : '';
+    const copy = `<button class="icon-btn" type="button" data-action="copy" data-title="${escapeHtml(item.title || '')}" title="Копировать аннотацию" aria-label="Копировать аннотацию">${icon('copy')}</button>`;
+
+    return `<tr data-id="${escapeHtml(item.id)}">
+      <td>${status}</td>
+      <td class="cell-path">
+        <div class="path" title="${escapeHtml(path)}">${escapeHtml(path)}</div>
+        <div class="sub">${escapeHtml(meta.join(' · '))}</div>
+        ${error}
       </td>
-      <td>
-        ${reviewBadge}
-        <button type="button" class="btn btn-sm btn-outline-info ms-1 review-details-btn" data-review="${escapeHtml(r.review_report || '')}" title="Подробности"><i class="bi bi-info-circle"></i></button>
-        ${fixButton}
-      </td>
-      <td><div class="actions-cell">
-        ${(r.status === 'success' && (r.file_path || r.file_name)) ? `<a href="${API}/files/${currentTaskId}/${encodeURIComponent(r.file_name || r.original_name || '')}" target="_blank" class="btn btn-sm btn-outline-secondary" title="Открыть файл"><i class="bi bi-folder2-open"></i></a>` : ''}
-        ${(r.file_path || r.file_name) ? `<button type="button" class="btn btn-sm btn-outline-secondary regenerate-btn" data-file-name="${escapeHtml(r.file_name || '')}" data-original-name="${escapeHtml(r.original_name || '')}" title="Перегенерировать"><i class="bi bi-arrow-clockwise"></i></button>` : ''}
-        <button type="button" class="btn btn-sm btn-outline-secondary copy-title-btn" data-title="${escapeHtml(r.title || '')}" title="Скопировать"><i class="bi bi-clipboard"></i></button>
-      </div></td>
-    </tr>`;
-  }).join('');
-
-  attachRowHandlers(tbody);
-}
-
-function attachRowHandlers(tbody) {
-  // Редактирование названия
-  tbody.querySelectorAll('.editable-title').forEach(el => {
-    el.addEventListener('input', () => {
-      el.nextElementSibling?.classList.remove('d-none');
-    });
-    el.addEventListener('blur', () => {
-      const btn = el.nextElementSibling;
-      if (btn && !btn.classList.contains('d-none')) {
-        saveTitle(el.dataset.fileName || el.dataset.originalName, el.textContent.trim());
-        btn.classList.add('d-none');
-      }
-    });
-  });
-  
-  tbody.querySelectorAll('.save-title-btn').forEach(btn => {
-    btn.onclick = () => {
-      const span = btn.previousElementSibling;
-      saveTitle(span.dataset.fileName || span.dataset.originalName, span.textContent.trim());
-      btn.classList.add('d-none');
-    };
-  });
-  
-  tbody.querySelectorAll('.copy-title-btn').forEach(btn => {
-    btn.onclick = () => {
-      const title = btn.closest('tr')?.querySelector('.editable-title')?.textContent?.trim() || btn.dataset.title || '';
-      navigator.clipboard.writeText(title);
-      btn.innerHTML = '<i class="bi bi-check text-success"></i>';
-      setTimeout(() => { btn.innerHTML = '<i class="bi bi-clipboard"></i>'; }, 800);
-    };
-  });
-  
-  tbody.querySelectorAll('.review-details-btn').forEach(btn => {
-    btn.onclick = () => showReviewReport(btn.dataset.review || '');
-  });
-  
-  tbody.querySelectorAll('.fix-review-btn').forEach(btn => {
-    btn.onclick = () => {
-      const fileName = btn.dataset.fileName || btn.dataset.originalName;
-      fixReviewIssues(fileName);
-    };
-  });
-  
-  tbody.querySelectorAll('.regenerate-btn').forEach(btn => {
-    btn.onclick = () => doRegenerate(btn);
-  });
-}
-
-// ============ Сохранение названия ============
-async function saveTitle(fileName, newTitle) {
-  if (!currentTaskId || !newTitle) return;
-  try {
-    await fetch(`${API}/update-title`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ task_id: currentTaskId, file_name: fileName, new_title: newTitle })
-    });
-    const r = currentResults.find(x => (x.file_name || x.original_name || '') === fileName);
-    if (r) r.title = newTitle;
-  } catch (e) {
-    showValidationError('Ошибка сохранения');
-  }
-}
-
-// ============ Перегенерация ============
-async function doRegenerate(btn) {
-  if (!validateModels()) return;
-  const fileName = btn.dataset.fileName || btn.dataset.originalName;
-  if (!currentTaskId || !fileName) return;
-  
-  // Получаем выбранный режим
-  const ollamaMode = document.querySelector('input[name="ollamaMode"]:checked')?.value || 'remote';
-  
-  const origHtml = btn.innerHTML;
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
-  
-  try {
-    const res = await fetch(`${API}/regenerate-title`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        task_id: currentTaskId,
-        file_name: fileName,
-        translate_model: $('translateModel').value,
-        annotate_model: $('annotateModel').value,
-        review_model: $('reviewModel').value,
-        mode: ollamaMode  // Передаем режим
-      })
-    });
-    const data = await res.json();
-    
-    if (res.ok && data.title) {
-      const r = currentResults.find(x => (x.file_name || x.original_name) === fileName);
-      if (r) {
-        r.title = data.title;
-        r.review_status = data.review_status || 'passed';
-        r.review_report = data.review_report || '';
-      }
-      renderTable(currentResults);
-    } else {
-      throw new Error(parseError(data));
-    }
-  } catch (e) {
-    showValidationError(e.message);
-    btn.disabled = false;
-    btn.innerHTML = origHtml;
-  }
-}
-
-// ============ Устранение замечаний ============
-async function fixReviewIssues(fileName) {
-  if (!currentTaskId || !fileName) return;
-  if (!validateModels()) return;
-  
-  // Получаем выбранный режим
-  const ollamaMode = document.querySelector('input[name="ollamaMode"]:checked')?.value || 'remote';
-  
-  const row = document.querySelector(`tr[data-file="${fileName.replace(/"/g, '&quot;')}"]`);
-  const fixBtn = row?.querySelector('.fix-review-btn');
-  if (!fixBtn) return;
-  
-  const origHtml = fixBtn.innerHTML;
-  fixBtn.disabled = true;
-  fixBtn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Устранение...';
-  
-  try {
-    const res = await fetch(`${API}/fix-review`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        task_id: currentTaskId,
-        file_name: fileName,
-        translate_model: $('translateModel').value,
-        annotate_model: $('annotateModel').value,
-        review_model: $('reviewModel').value,
-        mode: ollamaMode  // Передаем режим
-      })
-    });
-    const data = await res.json();
-    
-    if (res.ok && data.title) {
-      const r = currentResults.find(x => (x.file_name || x.original_name) === fileName);
-      if (r) {
-        r.title = data.title;
-        r.review_status = data.review_status || 'passed';
-        r.review_report = data.review_report || '';
-      }
-      renderTable(currentResults);
-    } else {
-      throw new Error(parseError(data));
-    }
-  } catch (e) {
-    showValidationError(e.message);
-    fixBtn.disabled = false;
-    fixBtn.innerHTML = origHtml;
-  }
-}
-
-// ============ Модалка отчёта проверки ============
-function showReviewReport(report) {
-  const existing = $('reviewReportModal');
-  if (existing) existing.remove();
-  
-  const modalHtml = `
-    <div class="modal fade" id="reviewReportModal" tabindex="-1">
-      <div class="modal-dialog modal-lg">
-        <div class="modal-content">
-          <div class="modal-header">
-            <h5 class="modal-title">Результат проверки</h5>
-            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-          </div>
-          <div class="modal-body">
-            <pre style="white-space: pre-wrap; word-break: break-word;">${escapeHtml(report)}</pre>
-          </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Закрыть</button>
-          </div>
+      <td class="cell-ann">
+        <div class="ann" contenteditable="true" spellcheck="false" role="textbox" aria-label="Аннотация" data-original="${escapeHtml(item.title || '')}">${escapeHtml(item.title || '')}</div>
+        <div class="ann-actions" hidden>
+          <button class="btn btn-primary btn-xs" type="button" data-action="save">Сохранить</button>
+          <span>или Esc — отменить</span>
         </div>
-      </div>
-    </div>
-  `;
-  
-  document.body.insertAdjacentHTML('beforeend', modalHtml);
-  const modal = new bootstrap.Modal($('reviewReportModal'));
-  modal.show();
-  
-  $('reviewReportModal').addEventListener('hidden.bs.modal', () => {
-    $('reviewReportModal').remove();
-  });
-}
-
-// ============ Экспорт ============
-function exportUrl(format) {
-  if (!currentTaskId) {
-    showValidationError('Сначала выполните анализ');
-    return null;
-  }
-  return `${API}/export/${currentTaskId}?format=${format}`;
-}
-
-// ============ Привязка обработчиков ============
-function bindEventHandlers() {
-  // Тема
-  const themeBtn = $('themeToggle');
-  if (themeBtn) themeBtn.onclick = toggleTheme;
-
-  // Обновить модели
-  const refreshBtn = $('refreshModels');
-  if (refreshBtn) {
-    refreshBtn.onclick = async () => {
-      refreshBtn.disabled = true;
-      refreshBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Загрузка...';
-      await loadModels();  // loadModels теперь читает актуальный режим
-      refreshBtn.disabled = false;
-      refreshBtn.innerHTML = '<i class="bi bi-arrow-clockwise me-1"></i>Обновить список моделей';
-    };
+      </td>
+      <td><div class="review-cell">${reviewBadge(item.review_status)}${info}</div></td>
+      <td class="cell-actions">
+        <div class="row-actions">
+          ${open}
+          <button class="icon-btn" type="button" data-action="regen" title="Перегенерировать" aria-label="Перегенерировать">${icon('refresh')}</button>
+          ${fix}
+          ${copy}
+        </div>
+      </td>
+    </tr>`;
   }
 
-  // Сбросить модели
-  const resetBtn = $('resetModels');
-  if (resetBtn) {
-    resetBtn.onclick = () => {
-      ['translateModel', 'annotateModel', 'reviewModel'].forEach(id => {
-        const sel = $(id);
-        if (sel) sel.selectedIndex = 0;
-      });
-    };
-  }
+  function renderResults() {
+    const rows = filteredResults();
+    $('resultCount').textContent = state.results.length;
 
-  // Иконка свертывания настроек
-  const modelToggle = document.querySelector('[data-bs-toggle="collapse"][data-bs-target="#modelSettings"]');
-  if (modelToggle) {
-    modelToggle.addEventListener('click', () => {
-      const icon = $('modelSettingsIcon');
-      if (icon) {
-        icon.classList.toggle('bi-chevron-down');
-        icon.classList.toggle('bi-chevron-up');
-      }
-    });
-  }
+    const table = $('resultsTable');
+    const empty = $('emptyState');
+    const body = $('resultsBody');
 
-  // Переключение режима (папка/файл)
-  document.querySelectorAll('[data-mode]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      document.querySelectorAll('.nav-pills .nav-link').forEach(l => l.classList.remove('active'));
-      btn.classList.add('active');
-      $('folderSection').classList.remove('active');
-      $('fileSection').classList.remove('active');
-      $(btn.dataset.mode === 'folder' ? 'folderSection' : 'fileSection').classList.add('active');
-    });
-  });
-
-  // Обзор папок
-  const browseSourceBtn = $('browseSource');
-  if (browseSourceBtn) {
-    browseSourceBtn.onclick = () => {
-      browseTarget = 'source';
-      const currentPath = $('sourceFolder').value;
-      $('browsePath').value = currentPath;
-      loadBrowse(currentPath || undefined);
-      const modal = initBrowseModal();
-      if (modal) modal.show();
-    };
-  }
-
-  const browseOutputBtn = $('browseOutput');
-  if (browseOutputBtn) {
-    browseOutputBtn.onclick = () => {
-      browseTarget = 'output';
-      const currentPath = $('outputFolder').value;
-      $('browsePath').value = currentPath;
-      loadBrowse(currentPath || undefined);
-      const modal = initBrowseModal();
-      if (modal) modal.show();
-    };
-  }
-
-  const browsePathInput = $('browsePath');
-  if (browsePathInput) {
-    browsePathInput.addEventListener('change', () => loadBrowse(browsePathInput.value));
-    browsePathInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        loadBrowse(browsePathInput.value);
-      }
-    });
-  }
-
-  // Выбор папки в модалке
-  const selectFolderBtn = $('selectFolderBtn');
-  if (selectFolderBtn) {
-    selectFolderBtn.onclick = () => {
-      const path = $('browsePath').value;
-      if (path && browseTarget) {
-        if (browseTarget === 'source') $('sourceFolder').value = path;
-        else $('outputFolder').value = path;
-        const modal = initBrowseModal();
-        if (modal) modal.hide();
-      }
-    };
-  }
-
-  // Запуск анализа папки
-  const runBtn = $('runFolder');
-  if (runBtn) runBtn.onclick = runFolderAnalysis;
-
-  // Остановка
-  const stopBtn = $('stopFolder');
-  if (stopBtn) stopBtn.onclick = stopFolderAnalysis;
-
-  // Drag & drop для файла
-  const dropZone = $('dropZone');
-  const fileInput = $('fileInput');
-  
-  if (dropZone && fileInput) {
-    dropZone.onclick = () => fileInput.click();
-    
-    ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(ev => {
-      dropZone.addEventListener(ev, (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-    });
-    
-    dropZone.addEventListener('dragenter', () => dropZone.classList.add('dragover'));
-    dropZone.addEventListener('dragover', () => dropZone.classList.add('dragover'));
-    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
-    dropZone.addEventListener('drop', (e) => {
-      dropZone.classList.remove('dragover');
-      const f = e.dataTransfer.files[0];
-      if (f) handleFile(f);
-    });
-    
-    fileInput.onchange = () => {
-      const f = fileInput.files[0];
-      if (f) handleFile(f);
-    };
-  }
-
-  // Лог-панель
-  const logReset = $('logReset');
-  if (logReset) logReset.onclick = () => { $('logPanel').innerHTML = ''; };
-  
-  const logHide = $('logHide');
-  if (logHide) {
-    logHide.onclick = () => {
-      $('logSection').classList.add('d-none');
-      $('logShow').classList.remove('d-none');
-    };
-  }
-  
-  const logShow = $('logShow');
-  if (logShow) {
-    logShow.onclick = () => {
-      $('logSection').classList.remove('d-none');
-      $('logShow').classList.add('d-none');
-    };
-  }
-
-  // Экспорт
-  const exportCsv = $('exportCsv');
-  if (exportCsv) {
-    exportCsv.onclick = () => {
-      const url = exportUrl('csv');
-      if (url) window.open(url, '_blank');
-    };
-  }
-  
-  const exportExcel = $('exportExcel');
-  if (exportExcel) {
-    exportExcel.onclick = () => {
-      const url = exportUrl('excel');
-      if (url) window.open(url, '_blank');
-    };
-  }
-
-  // Сброс результатов
-  const resetResults = $('resetResults');
-  if (resetResults) {
-    resetResults.onclick = () => {
-      currentTaskId = null;
-      currentResults = [];
-      document.querySelectorAll('[data-filter]').forEach(b => {
-        b.classList.remove('active');
-        if (b.dataset.filter === 'all') b.classList.add('active');
-      });
-      currentFilter = 'all';
-      const searchInput = $('searchInput');
-      if (searchInput) searchInput.value = '';
-      renderTable([]);
-    };
-  }
-
-  // Фильтры
-  document.querySelectorAll('[data-filter]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('[data-filter]').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      currentFilter = btn.dataset.filter;
-      renderTable(currentResults);
-    });
-  });
-
-  // Поиск
-  const searchInput = $('searchInput');
-  if (searchInput) {
-    searchInput.addEventListener('input', () => renderTable(currentResults));
-  }
-
-  // Сортировка
-  document.querySelectorAll('#resultsTable th[data-sort]').forEach(th => {
-    th.addEventListener('click', () => {
-      if (sortColumn === th.dataset.sort) sortAsc = !sortAsc;
-      else { sortColumn = th.dataset.sort; sortAsc = true; }
-      renderTable(currentResults);
-    });
-  });
-
-  // Режим разработчика - иконка свертывания
-  const devToggle = document.querySelector('[data-bs-toggle="collapse"][data-bs-target="#devSettings"]');
-  if (devToggle) {
-    devToggle.addEventListener('click', () => {
-      const icon = $('devSettingsIcon');
-      if (icon) {
-        icon.classList.toggle('bi-chevron-down');
-        icon.classList.toggle('bi-chevron-up');
-      }
-    });
-  }
-
-  // Сохранение промтов
-  const savePromptsBtn = $('savePrompts');
-  if (savePromptsBtn) {
-    savePromptsBtn.onclick = savePromptsToServer;
-  }
-
-  // Сброс промтов
-  const resetPromptsBtn = $('resetPrompts');
-  if (resetPromptsBtn) {
-    resetPromptsBtn.onclick = resetPromptsToDefault;
-  }
-  
-  // Применение смены режима
-  const applyModeBtn = $('applyModeChange');
-  if (applyModeBtn) {
-    console.log('[bindEventHandlers] Кнопка смены режима найдена');
-    applyModeBtn.onclick = applyModeChange;
-  } else {
-    console.warn('[bindEventHandlers] Кнопка applyModeChange НЕ найдена!');
-  }
-  
-  // Загружаем промты при инициализации
-  loadPromptsFromServer();
-}
-
-// ============ Режим разработчика: Промты ============
-async function loadPromptsFromServer() {
-  try {
-    const res = await fetch(`${API}/prompts`);
-    if (!res.ok) {
-      console.warn('[loadPrompts] Не удалось загрузить:', res.status);
+    if (!rows.length) {
+      body.innerHTML = '';
+      table.hidden = true;
+      empty.hidden = false;
+      $('emptyTitle').textContent = state.results.length ? 'Ничего не найдено' : 'Пока нет результатов';
+      $('emptyText').textContent = state.results.length
+        ? 'Измените запрос или фильтр.'
+        : 'Выберите папку или файл и запустите обработку.';
       return;
     }
-    
-    const data = await res.json();
-    defaultPrompts = data.default_prompts || {};
-    const current = data.current_prompts || {};
-    
-    // Заполняем поля текущими значениями
-    $('promptTranslate').value = current.translate || defaultPrompts.translate || '';
-    $('promptAnnotate').value = current.annotate || defaultPrompts.annotate || '';
-    $('promptReview').value = current.review || defaultPrompts.review || '';
-    $('promptFix').value = current.fix || defaultPrompts.fix || '';
-    
-    // Заполняем поля настроек
-    if (data.config) {
-      $('maxAnnotationChars').value = data.config.max_annotation_chars || 800;
-      $('maxReviewIterations').value = data.config.max_review_iterations || 2;
+
+    empty.hidden = true;
+    table.hidden = false;
+    body.innerHTML = rows.map(rowHtml).join('');
+
+    $$('#resultsTable th').forEach((cell) => {
+      const button = cell.querySelector('button[data-sort]');
+      if (!button) return;
+      const active = button.dataset.sort === state.sort.key;
+      cell.classList.toggle('is-sorted', active);
+      cell.classList.toggle('is-asc', active && state.sort.asc);
+    });
+  }
+
+  function replaceResult(updated) {
+    const index = state.results.findIndex((item) => item.id === updated.id);
+    if (index >= 0) state.results[index] = updated;
+    renderResults();
+  }
+
+  async function commitTitle(cell) {
+    const row = cell.closest('tr');
+    if (!row) return;
+    const id = row.dataset.id;
+    const actions = cell.parentElement.querySelector('.ann-actions');
+    const original = cell.dataset.original || '';
+    const value = cell.textContent.replace(/\u00a0/g, ' ').trim();
+
+    if (!value) {
+      cell.textContent = original;
+      if (actions) actions.hidden = true;
+      toast('Аннотация не может быть пустой.', 'warn');
+      return;
     }
-    
-    console.log('[loadPrompts] Промты загружены');
-  } catch (err) {
-    console.error('[loadPrompts] Ошибка:', err);
-  }
-}
+    if (value === original) {
+      if (actions) actions.hidden = true;
+      return;
+    }
+    if (cell.dataset.saving === '1') return;
 
-function resetPromptsToDefault() {
-  if (Object.keys(defaultPrompts).length === 0) {
-    showValidationError('Стандартные промты ещё не загружены');
-    return;
+    cell.dataset.saving = '1';
+    try {
+      const data = await api(`/api/results/${state.taskId}/${id}`, {
+        method: 'PATCH',
+        json: { title: value },
+      });
+      cell.dataset.original = data.result.title;
+      cell.textContent = data.result.title;
+      const item = state.results.find((entry) => entry.id === id);
+      if (item) item.title = data.result.title;
+      if (actions) actions.hidden = true;
+      toast('Аннотация сохранена.', 'success', 1600);
+    } catch (error) {
+      cell.textContent = original;
+      if (actions) actions.hidden = true;
+      toast(error.message, 'error', 6000);
+    } finally {
+      cell.dataset.saving = '0';
+    }
   }
-  
-  $('promptTranslate').value = defaultPrompts.translate || '';
-  $('promptAnnotate').value = defaultPrompts.annotate || '';
-  $('promptReview').value = defaultPrompts.review || '';
-  $('promptFix').value = defaultPrompts.fix || '';
-  
-  // Сбрасываем настройки к стандартным
-  $('maxAnnotationChars').value = 800;
-  $('maxReviewIterations').value = 2;
-}
 
-async function savePromptsToServer() {
-  const btn = $('savePrompts');
-  if (!btn) return;
-  
-  const origHtml = btn.innerHTML;
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Сохранение...';
-  
-  try {
-    const res = await fetch(`${API}/prompts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompts: {
-          translate: $('promptTranslate').value,
-          annotate: $('promptAnnotate').value,
-          review: $('promptReview').value,
-          fix: $('promptFix').value
+  async function regenerateResult(id, button) {
+    if (isTaskActive()) {
+      toast('Дождитесь завершения текущей обработки.', 'warn');
+      return;
+    }
+    if (!validateModels()) return;
+
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<span class="spinner"></span>';
+    try {
+      const data = await api(`/api/results/${state.taskId}/${id}/regenerate`, {
+        method: 'POST',
+        json: { ...collectModels(), ...collectOptions() },
+      });
+      replaceResult(data.result);
+      toast('Аннотация перегенерирована.', 'success');
+    } catch (error) {
+      toast(error.message, 'error', 8000);
+    } finally {
+      button.disabled = false;
+      button.innerHTML = original;
+    }
+  }
+
+  async function fixResult(id, button) {
+    if (isTaskActive()) {
+      toast('Дождитесь завершения текущей обработки.', 'warn');
+      return;
+    }
+    if (!validateModels()) return;
+
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<span class="spinner"></span>';
+    try {
+      const data = await api(`/api/results/${state.taskId}/${id}/fix`, {
+        method: 'POST',
+        json: { ...collectModels(), ...collectOptions() },
+      });
+      replaceResult(data.result);
+      toast(
+        data.result.review_status === 'passed'
+          ? 'Замечания устранены, проверка пройдена.'
+          : 'Аннотация обновлена, но замечания остались.',
+        data.result.review_status === 'passed' ? 'success' : 'warn',
+        5000,
+      );
+    } catch (error) {
+      toast(error.message, 'error', 8000);
+    } finally {
+      button.disabled = false;
+      button.innerHTML = original;
+    }
+  }
+
+  function openReview(id) {
+    const item = state.results.find((entry) => entry.id === id);
+    if (!item) return;
+    const status = item.review_status === 'passed'
+      ? 'Проверка пройдена'
+      : item.review_status === 'warnings'
+        ? 'Есть замечания'
+        : 'Проверка не проводилась';
+    $('reviewStatus').innerHTML = `${reviewBadge(item.review_status)} <span class="hint">${status}</span>`;
+    $('reviewReport').textContent = item.review_report || 'Отчёт отсутствует.';
+    $('reviewDialog').showModal();
+  }
+
+  // ------------------------------------------------------------- запуск
+
+  async function startFolder() {
+    if (isTaskActive()) {
+      toast('Обработка уже идёт.', 'warn');
+      return;
+    }
+    const source = $('sourceFolder').value.trim().replace(/^["']|["']$/g, '');
+    const output = $('outputFolder').value.trim().replace(/^["']|["']$/g, '');
+    if (!source || !output) {
+      toast('Укажите исходную папку и папку результатов.', 'warn');
+      return;
+    }
+    if (!validateModels()) return;
+
+    setBusy(true);
+    try {
+      const task = await api('/api/tasks/folder', {
+        method: 'POST',
+        json: {
+          source_folder: source,
+          output_folder: output,
+          ...collectModels(),
+          ...collectOptions(),
         },
-        config: {
-          max_annotation_chars: parseInt($('maxAnnotationChars').value) || 800,
-          max_review_iterations: parseInt($('maxReviewIterations').value) || 2
-        }
-      })
-    });
-    
-    if (!res.ok) throw new Error('Ошибка сохранения: ' + res.status);
-    
-    btn.innerHTML = '<i class="bi bi-check me-1"></i>Сохранено';
-    setTimeout(() => {
-      btn.disabled = false;
-      btn.innerHTML = '<i class="bi bi-save me-1"></i>Сохранить в файлы';
-    }, 1500);
-    
-  } catch (err) {
-    showValidationError('Ошибка сохранения: ' + err.message);
-    btn.disabled = false;
-    btn.innerHTML = origHtml;
-  }
-}
-
-// ============ Смена режима Ollama ============
-async function applyModeChange() {
-  const mode = document.querySelector('input[name="ollamaMode"]:checked')?.value || 'remote';
-  
-  console.log('[applyModeChange] Выбран режим:', mode);
-  
-  const confirmed = confirm(`Вы выбрали режим "${mode === 'local' ? 'Локальный' : 'Удаленный'}".\n\nСервер будет перезапущен через 2 секунды. Страница автоматически обновится.`);
-  if (!confirmed) {
-    console.log('[applyModeChange] Отменено пользователем');
-    return;
-  }
-  
-  const btn = $('applyModeChange');
-  const originalHtml = btn.innerHTML;
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Перезапуск...';
-  
-  console.log('[applyModeChange] Отправка запроса на /api/change-mode...');
-  
-  try {
-    const res = await fetch(`${API}/change-mode`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: mode })
-    });
-    
-    console.log('[applyModeChange] Ответ сервера:', res.status);
-    
-    const data = await res.json();
-    
-    if (res.ok) {
-      console.log('[applyModeChange] Успех:', data.message);
-      btn.innerHTML = '<i class="bi bi-check me-1"></i>Готово! Обновление...';
-      
-      // Ждём пока сервер перезапустится и обновляем страницу
-      // После обновления loadModels() загрузит правильный список моделей
-      setTimeout(() => {
-        console.log('[applyModeChange] Перезагрузка страницы...');
-        location.reload();
-      }, 3000); // Увеличили до 3 секунд чтобы сервер успел стартовать
-    } else {
-      console.error('[applyModeChange] Ошибка:', data);
-      throw new Error(data.detail || 'Ошибка смены режима');
+      });
+      beginTask(task);
+    } catch (error) {
+      toast(error.message, 'error', 8000);
+      setBusy(false);
     }
-  } catch (err) {
-    console.error('[applyModeChange] Исключение:', err);
-    showValidationError('Ошибка: ' + err.message);
-    btn.disabled = false;
-    btn.innerHTML = originalHtml;
   }
-}
 
-// ============ Инициализация ============
-async function initializeApp() {
-  console.log('[init] starting...');
-  initTheme();
-  bindEventHandlers();
-  console.log('[init] handlers bound');
-  
-  // Запускаем загрузку моделей и проверку параллельно
-  loadModels();
-  checkConnection();
-}
+  async function startFile(file) {
+    if (isTaskActive()) {
+      toast('Обработка уже идёт. Дождитесь завершения.', 'warn');
+      return;
+    }
+    if (!validateModels()) return;
 
-// Запуск после загрузки DOM
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initializeApp);
-} else {
-  initializeApp();
-}
+    const allowed = (state.config && state.config.supported_extensions) || ['.docx', '.doc', '.pdf'];
+    const lower = (file.name || '').toLowerCase();
+    if (!allowed.some((extension) => lower.endsWith(extension))) {
+      toast(`Формат не поддерживается. Разрешены: ${allowed.join(', ')}.`, 'error', 5000);
+      return;
+    }
+    if (state.config && file.size > state.config.max_upload_mb * 1024 * 1024) {
+      toast(`Файл больше ${state.config.max_upload_mb} МБ.`, 'error', 5000);
+      return;
+    }
+
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const models = collectModels();
+    form.append('translate_model', models.translate_model);
+    form.append('annotate_model', models.annotate_model);
+    form.append('review_model', models.review_model);
+    Object.entries(collectOptions()).forEach(([key, value]) => {
+      form.append(key, String(value));
+    });
+
+    setBusy(true);
+    const status = $('fileStatus');
+    status.hidden = false;
+    status.innerHTML = `<span class="spinner"></span><span>Загрузка «${escapeHtml(file.name)}»…</span>`;
+
+    try {
+      const task = await api('/api/tasks/file', { method: 'POST', body: form });
+      beginTask(task);
+      status.innerHTML = `${icon('file')}<span>${escapeHtml(file.name)} — в обработке</span>`;
+    } catch (error) {
+      toast(error.message, 'error', 8000);
+      status.hidden = true;
+      setBusy(false);
+    }
+  }
+
+  // ------------------------------------------------------------- настройки
+
+  async function loadPrompts() {
+    try {
+      const data = await api('/api/prompts');
+      state.prompts = data.prompts;
+      renderPromptSelect();
+      selectPrompt(state.promptName);
+    } catch (error) {
+      toast(error.message, 'error', 6000);
+    }
+  }
+
+  function renderPromptSelect() {
+    const select = $('promptSelect');
+    select.innerHTML = '';
+    if (!state.prompts) return;
+
+    const names = Object.keys(state.prompts).sort(
+      (a, b) => PROMPT_ORDER.indexOf(a) - PROMPT_ORDER.indexOf(b),
+    );
+    names.forEach((name) => {
+      const prompt = state.prompts[name];
+      const label = `${prompt.title}${prompt.overridden ? ' · изменён' : ''}`;
+      select.appendChild(new Option(label, name));
+    });
+    if (names.length) select.value = state.promptName;
+  }
+
+  function selectPrompt(name) {
+    if (!state.prompts || !state.prompts[name]) return;
+    state.promptName = name;
+    $('promptSelect').value = name;
+    const prompt = state.prompts[name];
+    $('promptText').value = prompt.content;
+    $('promptMeta').textContent = `Переменные: ${prompt.variables
+      .map((variable) => `{{ ${variable} }}`)
+      .join(', ')}`;
+    $('promptHint').textContent = prompt.overridden
+      ? 'Используется ваш изменённый шаблон.'
+      : 'Встроенный шаблон.';
+    $('btnResetPrompt').disabled = !prompt.overridden;
+  }
+
+  async function savePrompt() {
+    const name = state.promptName;
+    const content = $('promptText').value;
+    if (!content.trim()) {
+      toast('Промпт не может быть пустым.', 'warn');
+      return;
+    }
+    const button = $('btnSavePrompt');
+    button.disabled = true;
+    try {
+      const data = await api(`/api/prompts/${name}`, {
+        method: 'PUT',
+        json: { content },
+      });
+      state.prompts = data.prompts;
+      renderPromptSelect();
+      selectPrompt(name);
+      toast('Промпт сохранён. Применится к следующим запускам.', 'success');
+    } catch (error) {
+      toast(error.message, 'error', 8000);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function resetPrompt() {
+    const name = state.promptName;
+    if (!state.prompts || !state.prompts[name] || !state.prompts[name].overridden) return;
+    if (!window.confirm('Вернуть встроенный шаблон? Ваши изменения будут удалены.')) return;
+
+    try {
+      const data = await api(`/api/prompts/${name}`, { method: 'DELETE' });
+      state.prompts = data.prompts;
+      renderPromptSelect();
+      selectPrompt(name);
+      toast('Восстановлен встроенный шаблон.', 'success');
+    } catch (error) {
+      toast(error.message, 'error', 6000);
+    }
+  }
+
+  // ------------------------------------------------------------ выбор папки
+
+  async function openBrowse(target) {
+    state.browse.target = target;
+    $('browseDialog').showModal();
+    const current = $(target).value.trim();
+    await loadBrowse(current);
+  }
+
+  async function loadBrowse(path) {
+    $('browseError').textContent = '';
+    $('browseList').innerHTML = '<div class="browse-empty">Загрузка…</div>';
+
+    try {
+      const data = await api(`/api/browse?path=${encodeURIComponent(path || '')}`);
+      state.browse.path = data.path;
+      state.browse.parent = data.parent;
+      $('browsePath').value = data.path;
+      $('browseUp').disabled = !data.parent;
+      $('browseError').textContent = data.error || '';
+
+      const list = $('browseList');
+      if (!data.items.length) {
+        list.innerHTML = '<div class="browse-empty">Вложенных папок нет</div>';
+        return;
+      }
+      list.innerHTML = data.items
+        .map(
+          (item) =>
+            `<button type="button" class="browse-item" data-path="${escapeHtml(item.path)}">${icon(
+              'folder',
+            )}<span>${escapeHtml(item.name)}</span></button>`,
+        )
+        .join('');
+    } catch (error) {
+      $('browseError').textContent = error.message;
+      $('browseList').innerHTML = '';
+    }
+  }
+
+  function selectBrowseFolder() {
+    const target = state.browse.target;
+    if (!target) return;
+    $(target).value = state.browse.path;
+    $('browseDialog').close();
+  }
+
+  // ------------------------------------------------------------------ init
+
+  function bindCommon() {
+    $('btnTheme').addEventListener('click', toggleTheme);
+    $('connPill').addEventListener('click', () => refreshModels(true));
+    $('btnRefreshModels').addEventListener('click', () => refreshModels(true));
+
+    ['translateModel', 'annotateModel', 'reviewModel'].forEach((id) => {
+      $(id).addEventListener('change', saveModelSelection);
+    });
+    $('enableTranslation').addEventListener('change', saveToggles);
+    $('enableReview').addEventListener('change', saveToggles);
+  }
+
+  function bindTabs() {
+    $$('.tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        $$('.tab').forEach((other) => {
+          const active = other === tab;
+          other.classList.toggle('is-active', active);
+          other.setAttribute('aria-selected', String(active));
+        });
+        $('panel-folder').hidden = tab.dataset.tab !== 'folder';
+        $('panel-file').hidden = tab.dataset.tab !== 'file';
+      });
+    });
+  }
+
+  function bindRun() {
+    $('btnRunFolder').addEventListener('click', startFolder);
+
+    const dropzone = $('dropzone');
+    const input = $('fileInput');
+    dropzone.addEventListener('click', () => {
+      if (!isTaskActive()) input.click();
+    });
+    dropzone.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        dropzone.click();
+      }
+    });
+    ['dragenter', 'dragover'].forEach((name) => {
+      dropzone.addEventListener(name, (event) => {
+        event.preventDefault();
+        dropzone.classList.add('is-drag');
+      });
+    });
+    ['dragleave', 'drop'].forEach((name) => {
+      dropzone.addEventListener(name, (event) => {
+        event.preventDefault();
+        if (name === 'dragleave' && dropzone.contains(event.relatedTarget)) return;
+        dropzone.classList.remove('is-drag');
+      });
+    });
+    dropzone.addEventListener('drop', (event) => {
+      const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+      if (file) startFile(file);
+    });
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (file) startFile(file);
+    });
+  }
+
+  function bindTask() {
+    $('btnStop').addEventListener('click', stopTask);
+    $('btnToggleLog').addEventListener('click', () => {
+      const wrap = $('logWrap');
+      const open = wrap.hidden;
+      wrap.hidden = !open;
+      $('btnToggleLog').setAttribute('aria-expanded', String(open));
+      if (open) $('logPanel').scrollTop = $('logPanel').scrollHeight;
+    });
+    $('btnClearLog').addEventListener('click', () => {
+      $('logPanel').textContent = '';
+    });
+    $('btnCopyLog').addEventListener('click', async () => {
+      const ok = await copyText($('logPanel').textContent || '');
+      toast(ok ? 'Журнал скопирован.' : 'Не удалось скопировать журнал.', ok ? 'success' : 'error', 2000);
+    });
+  }
+
+  function bindResults() {
+    const search = debounce(() => {
+      state.search = $('searchInput').value;
+      renderResults();
+    }, 160);
+    $('searchInput').addEventListener('input', search);
+
+    $$('#filterGroup [data-filter]').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.filter = button.dataset.filter;
+        $$('#filterGroup [data-filter]').forEach((other) => {
+          other.classList.toggle('is-active', other === button);
+        });
+        renderResults();
+      });
+    });
+
+    $$('#resultsTable th button[data-sort]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const key = button.dataset.sort;
+        if (state.sort.key === key) {
+          state.sort.asc = !state.sort.asc;
+        } else {
+          state.sort = { key, asc: true };
+        }
+        renderResults();
+      });
+    });
+
+    const body = $('resultsBody');
+
+    body.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-action]');
+      if (!button) return;
+      const row = button.closest('tr');
+      if (!row) return;
+      const id = row.dataset.id;
+
+      if (button.dataset.action === 'save') {
+        const cell = row.querySelector('.ann');
+        if (cell) cell.blur();
+        return;
+      }
+      if (button.dataset.action === 'copy') {
+        copyText(button.dataset.title || '').then((ok) => {
+          toast(ok ? 'Аннотация скопирована.' : 'Не удалось скопировать.', ok ? 'success' : 'error', 1800);
+        });
+        return;
+      }
+      if (button.dataset.action === 'review') {
+        openReview(id);
+        return;
+      }
+      if (button.dataset.action === 'regen') {
+        regenerateResult(id, button);
+        return;
+      }
+      if (button.dataset.action === 'fix') {
+        fixResult(id, button);
+      }
+    });
+
+    body.addEventListener('focusin', (event) => {
+      const cell = event.target.closest('.ann');
+      if (!cell) return;
+      cell.dataset.original = cell.textContent.trim();
+    });
+
+    body.addEventListener('input', (event) => {
+      const cell = event.target.closest('.ann');
+      if (!cell) return;
+      const actions = cell.parentElement.querySelector('.ann-actions');
+      if (actions) actions.hidden = false;
+    });
+
+    body.addEventListener('keydown', (event) => {
+      const cell = event.target.closest('.ann');
+      if (!cell) return;
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        cell.blur();
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cell.textContent = cell.dataset.original || '';
+        cell.blur();
+      }
+    });
+
+    body.addEventListener('focusout', (event) => {
+      const cell = event.target.closest('.ann');
+      if (!cell) return;
+      commitTitle(cell);
+    });
+  }
+
+  function bindExport() {
+    const button = $('btnExport');
+    const menu = $('exportMenu');
+
+    function closeMenu() {
+      menu.hidden = true;
+      button.setAttribute('aria-expanded', 'false');
+    }
+
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const open = menu.hidden;
+      menu.hidden = !open;
+      button.setAttribute('aria-expanded', String(open));
+    });
+
+    menu.addEventListener('click', (event) => {
+      const item = event.target.closest('[data-export]');
+      if (!item) return;
+      closeMenu();
+      if (!state.taskId || !state.results.length) {
+        toast('Нет результатов для экспорта.', 'warn');
+        return;
+      }
+      window.location.href = `/api/export/${encodeURIComponent(state.taskId)}?format=${item.dataset.export}`;
+    });
+
+    document.addEventListener('click', (event) => {
+      if (!menu.hidden && !event.target.closest('.menu-wrap')) closeMenu();
+    });
+  }
+
+  function bindDialogs() {
+    $$('[data-close]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const dialog = button.closest('dialog');
+        if (dialog) dialog.close();
+      });
+    });
+
+    $$('dialog').forEach((dialog) => {
+      dialog.addEventListener('click', (event) => {
+        if (event.target === dialog) dialog.close();
+      });
+    });
+
+    $('btnSettings').addEventListener('click', () => {
+      $('settingsDialog').showModal();
+      if (!state.prompts) loadPrompts();
+    });
+
+    $$('#settingsDialog [data-stab]').forEach((button) => {
+      button.addEventListener('click', () => {
+        $$('#settingsDialog [data-stab]').forEach((other) => {
+          other.classList.toggle('is-active', other === button);
+        });
+        $('settingsParams').hidden = button.dataset.stab !== 'params';
+        $('settingsPrompts').hidden = button.dataset.stab !== 'prompts';
+        if (button.dataset.stab === 'prompts' && !state.prompts) loadPrompts();
+      });
+    });
+
+    ['maxAnnotationChars', 'maxReviewIterations', 'chunkChars', 'maxChunks'].forEach((id) => {
+      $(id).addEventListener('input', saveParams);
+    });
+
+    $('promptSelect').addEventListener('change', () => selectPrompt($('promptSelect').value));
+    $('btnSavePrompt').addEventListener('click', savePrompt);
+    $('btnResetPrompt').addEventListener('click', resetPrompt);
+
+    $('reviewDialog').addEventListener('close', () => {
+      $('reviewReport').textContent = '';
+    });
+  }
+
+  function bindBrowse() {
+    $$('[data-browse]').forEach((button) => {
+      button.addEventListener('click', () => openBrowse(button.dataset.browse));
+    });
+    $('browseUp').addEventListener('click', () => {
+      if (state.browse.parent) loadBrowse(state.browse.parent);
+    });
+    $('browseGo').addEventListener('click', () => loadBrowse($('browsePath').value));
+    $('browsePath').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') loadBrowse($('browsePath').value);
+    });
+    $('browseList').addEventListener('click', (event) => {
+      const item = event.target.closest('.browse-item');
+      if (item) loadBrowse(item.dataset.path);
+    });
+    $('browseSelect').addEventListener('click', selectBrowseFolder);
+  }
+
+  function bindShortcuts() {
+    document.addEventListener('keydown', (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        $('searchInput').focus();
+      }
+    });
+  }
+
+  async function restoreTask() {
+    const savedId = localStorage.getItem(KEY_TASK);
+    if (!savedId) return;
+    try {
+      const snapshot = await api(`/api/tasks/${savedId}?log_from=0`);
+      await resumeTask(snapshot);
+    } catch (error) {
+      localStorage.removeItem(KEY_TASK);
+    }
+  }
+
+  async function init() {
+    initTheme();
+    bindCommon();
+    bindTabs();
+    bindRun();
+    bindTask();
+    bindResults();
+    bindExport();
+    bindDialogs();
+    bindBrowse();
+    bindShortcuts();
+
+    await loadConfig();
+    await refreshModels(false);
+    renderResults();
+    await restoreTask();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

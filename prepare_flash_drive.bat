@@ -1,80 +1,81 @@
 @echo off
 chcp 65001 >nul
+title Подготовка флешки для офлайн-компьютера
 echo ============================================================
-echo   Подготовка проекта для переноса на офлайн-компьютер
+echo   Подготовка проекта для переноса без интернета
 echo ============================================================
 echo.
 
-:: Проверка Docker
 docker --version >nul 2>&1
 if %errorlevel% neq 0 (
-    echo [ОШИБКА] Docker не найден! Установите Docker Desktop.
+    echo [ОШИБКА] Docker не найден. Установите Docker Desktop.
     pause
     exit /b 1
 )
-echo [OK] Docker найден
-echo.
 
-:: Сборка образа
-echo [1/3] Сборка Docker-образа...
-docker build -t annotator:v1 .
+echo [1/4] Сборка Docker-образа...
+docker build -t annotator:2 .
 if %errorlevel% neq 0 (
-    echo [ОШИБКА] Не удалось собрать образ!
+    echo [ОШИБКА] Не удалось собрать образ.
     pause
     exit /b 1
 )
-echo [OK] Образ собран
-echo.
+echo       Готово.
 
-:: Сохранение образа
-echo [2/3] Сохранение образа в annotator.tar...
-docker save annotator:v1 -o annotator.tar
+echo [2/4] Сохранение образа в annotator.tar...
+docker save annotator:2 -o annotator.tar
 if %errorlevel% neq 0 (
-    echo [ОШИБКА] Не удалось сохранить образ!
+    echo [ОШИБКА] Не удалось сохранить образ.
     pause
     exit /b 1
 )
-echo [OK] Образ сохранен в annotator.tar
-echo.
+echo       Готово.
 
-:: Создание папки для флешки
-echo [3/3] Подготовка файлов для флешки...
-if exist "FLASH_DRIVE_READY" rmdir /s /q "FLASH_DRIVE_READY"
-mkdir "FLASH_DRIVE_READY"
-mkdir "FLASH_DRIVE_READY\project"
-mkdir "FLASH_DRIVE_READY\ollama_models"
+echo [3/4] Копирование файлов проекта...
+for /d /r %%d in (__pycache__) do @if exist "%%d" rmdir /s /q "%%d"
+if exist .pytest_cache rmdir /s /q .pytest_cache
+if exist FLASH_DRIVE_READY rmdir /s /q FLASH_DRIVE_READY
+mkdir FLASH_DRIVE_READY
 
-:: Копирование файлов проекта
-copy /Y "annotator.tar" "FLASH_DRIVE_READY\project\"
-copy /Y "Dockerfile" "FLASH_DRIVE_READY\project\"
-copy /Y "docker-compose.yml" "FLASH_DRIVE_READY\project\"
-copy /Y "requirements.txt" "FLASH_DRIVE_READY\project\"
-copy /Y "DEPLOYMENT.md" "FLASH_DRIVE_READY\project\"
-copy /Y "config_local.py" "FLASH_DRIVE_READY\project\"
+copy /Y app.py              FLASH_DRIVE_READY\
+copy /Y config.py           FLASH_DRIVE_READY\
+copy /Y run.py              FLASH_DRIVE_READY\
+copy /Y requirements.txt    FLASH_DRIVE_READY\
+copy /Y Dockerfile          FLASH_DRIVE_READY\
+copy /Y docker-compose.yml  FLASH_DRIVE_READY\
+copy /Y DEPLOYMENT.md       FLASH_DRIVE_READY\
+copy /Y QUICK_START.md      FLASH_DRIVE_READY\
+copy /Y README.md           FLASH_DRIVE_READY\
+copy /Y run_offline.bat     FLASH_DRIVE_READY\
+copy /Y annotator.tar       FLASH_DRIVE_READY\
 
-:: Копирование моделей Ollama (если есть)
+xcopy /E /I /Y core      FLASH_DRIVE_READY\core >nul
+xcopy /E /I /Y prompts   FLASH_DRIVE_READY\prompts >nul
+xcopy /E /I /Y templates FLASH_DRIVE_READY\templates >nul
+xcopy /E /I /Y static    FLASH_DRIVE_READY\static >nul
+echo       Готово.
+
+echo [4/4] Копирование моделей Ollama...
 if exist "%USERPROFILE%\.ollama\models" (
-    echo Копирование моделей Ollama...
-    xcopy "%USERPROFILE%\.ollama\models\*" "FLASH_DRIVE_READY\ollama_models\" /E /I /Y
-    echo [OK] Модели скопированы
+    xcopy /E /I /Y "%USERPROFILE%\.ollama\models" FLASH_DRIVE_READY\ollama_models >nul
+    echo       Модели скопированы.
 ) else (
-    echo [ПРЕДУПРЕЖДЕНИЕ] Модели Ollama не найдены в %USERPROFILE%\.ollama\models
-    echo Скачайте модели командой: ollama pull qwen2.5:3b
+    echo       [!] Каталог моделей не найден: %USERPROFILE%\.ollama\models
+    echo           Скачайте модели: ollama pull qwen2.5:7b
 )
 
 echo.
 echo ============================================================
-echo   ГОТОВО!
+echo   ГОТОВО
 echo ============================================================
 echo.
 echo Папка FLASH_DRIVE_READY содержит:
-echo   - project/          - файлы проекта
-echo   - ollama_models/    - модели Ollama
-echo   - annotator.tar     - Docker-образ
+echo   - файлы проекта и annotator.tar (Docker-образ);
+echo   - ollama_models (модели Ollama);
+echo   - run_offline.bat для запуска.
 echo.
-echo Скопируйте содержимое FLASH_DRIVE_READY на флешку.
-echo Также скачайте установщики:
+echo Скопируйте её на флешку вместе с установщиками:
 echo   - Docker Desktop: https://www.docker.com/products/docker-desktop/
-echo   - Ollama: https://ollama.com/download
+echo   - Ollama:         https://ollama.com/download
 echo.
 pause

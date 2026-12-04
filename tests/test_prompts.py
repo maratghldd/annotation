@@ -1,0 +1,62 @@
+"""Тесты хранилища промптов."""
+import pytest
+
+from config import settings
+from core.errors import PromptError
+from core.prompts import PROMPT_NAMES, PromptStore
+
+
+@pytest.fixture()
+def store(tmp_path):
+    overrides = tmp_path / "prompts"
+    overrides.mkdir()
+    return PromptStore(settings.prompts_dir, overrides)
+
+
+def test_render_default_prompt(store):
+    text = store.render("translate", filename="a.docx", part=1, parts=1, text="Привет")
+    assert "Перевод:" in text
+    assert "Привет" in text
+    assert "a.docx" in text
+
+
+def test_save_and_reset_override(store):
+    store.save("annotate", "Своя инструкция на {{ max_chars }} символов: {{ text }}")
+    assert store.is_overridden("annotate")
+    rendered = store.render("annotate", filename="x", max_chars=100, text="Материал")
+    assert "Своя инструкция" in rendered
+    assert "100" in rendered
+
+    assert store.reset("annotate") is True
+    assert not store.is_overridden("annotate")
+    assert store.reset("annotate") is False
+    assert "Своя инструкция" not in store.render("annotate", filename="x", max_chars=1, text="t")
+
+
+def test_unknown_variable_rejected(store):
+    with pytest.raises(PromptError):
+        store.save("translate", "Перевод: {{ missing_variable }}")
+
+
+def test_empty_prompt_rejected(store):
+    with pytest.raises(PromptError):
+        store.save("translate", "   ")
+
+
+def test_invalid_template_rejected(store):
+    with pytest.raises(PromptError):
+        store.save("translate", "{% if %}")
+
+
+def test_unknown_prompt_name_rejected(store):
+    with pytest.raises(PromptError):
+        store.raw("nope")
+
+
+def test_describe_contains_all_prompts(store):
+    described = store.describe()
+    assert set(described) == set(PROMPT_NAMES)
+    for name in PROMPT_NAMES:
+        assert described[name]["content"]
+        assert described[name]["title"]
+        assert described[name]["variables"]

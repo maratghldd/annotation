@@ -1,209 +1,145 @@
-"""Модуль загрузки и управления промптами."""
-import os
+"""Промпты: встроенные шаблоны и пользовательские переопределения.
+
+Встроенные шаблоны лежат в prompts/*.txt. Изменения из интерфейса
+сохраняются в data/prompts/*.txt и имеют приоритет. Сброс удаляет
+переопределение, возвращая встроенный шаблон.
+"""
+from __future__ import annotations
+
 from pathlib import Path
-from jinja2 import Template
-from typing import Dict, Any
+from typing import Dict, Tuple
+
+from jinja2 import StrictUndefined, Template, TemplateError, UndefinedError
+
+from .errors import PromptError
+
+PROMPT_NAMES: Tuple[str, ...] = ("translate", "digest", "annotate", "review", "fix")
+
+PROMPT_TITLES: Dict[str, str] = {
+    "translate": "Перевод",
+    "digest": "Конспект фрагмента",
+    "annotate": "Аннотация",
+    "review": "Проверка",
+    "fix": "Исправление",
+}
+
+# Переменные, которые pipeline передаёт в каждый шаблон.
+PROMPT_VARIABLES: Dict[str, Tuple[str, ...]] = {
+    "translate": ("filename", "part", "parts", "text"),
+    "digest": ("part", "parts", "max_chars", "text"),
+    "annotate": ("filename", "max_chars", "text"),
+    "review": ("original_text", "annotation"),
+    "fix": ("original_text", "annotation", "issues", "max_chars"),
+}
+
+_MAX_PROMPT_LENGTH = 20000
 
 
-class PromptLoader:
-    """Загружает промпты из файлов шаблонов."""
-    
-    def __init__(self, prompts_dir: str = None):
-        if prompts_dir is None:
-            # По умолчанию ищем папку prompts рядом с этим файлом
-            prompts_dir = Path(__file__).parent.parent / "prompts"
-        
-        self.prompts_dir = Path(prompts_dir)
-        self._cache: Dict[str, Template] = {}
-    
-    def load(self, prompt_name: str, **kwargs) -> str:
-        """
-        Загружает промпт из файла и подставляет переменные.
-        
-        Args:
-            prompt_name: Имя файла без расширения (например, 'translate')
-            **kwargs: Переменные для подстановки в шаблон
-        
-        Returns:
-            Готовый промпт с подставленными значениями
-        """
-        # Проверяем кэш
-        if prompt_name in self._cache:
-            template = self._cache[prompt_name]
-        else:
-            # Загружаем из файла
-            file_path = self.prompts_dir / f"{prompt_name}.txt"
-            
-            if not file_path.exists():
-                raise FileNotFoundError(f"Промпт не найден: {file_path}")
-            
-            with open(file_path, "r", encoding="utf-8") as f:
-                content = f.read()
-            
-            template = Template(content)
-            self._cache[prompt_name] = template
-        
-        # Рендерим с переменными
-        return template.render(**kwargs)
-    
-    def get_current_template(self, prompt_name: str) -> str:
-        """Получает текущий текст промта (без рендеринга)."""
-        file_path = self.prompts_dir / f"{prompt_name}.txt"
-        if not file_path.exists():
-            return ""
-        
-        with open(file_path, "r", encoding="utf-8") as f:
-            return f.read()
-    
-    def get_default_template(self, prompt_name: str) -> str:
-        """Получает стандартный промт (заранее определённый)."""
-        defaults = {
-            "translate": """# Промпт: Перевод текста на русский язык
+class PromptStore:
+    def __init__(self, defaults_dir: Path, overrides_dir: Path) -> None:
+        self.defaults_dir = Path(defaults_dir)
+        self.overrides_dir = Path(overrides_dir)
 
-## Роль
-Ты — профессиональный переводчик технических и деловых документов.
+    # ------------------------------------------------------------- служебное
 
-## Задача
-Переведи текст документа на русский язык.
+    @staticmethod
+    def _validate_name(name: str) -> str:
+        if name not in PROMPT_NAMES:
+            raise PromptError(f"Неизвестный промпт: {name}")
+        return name
 
-## Правила
-- Если текст УЖЕ на русском — верни его без изменений, дословно.
-- Если текст на другом языке — переведи на литературный русский.
-- Сохраняй структуру, абзацы и форматирование.
-- НЕ добавляй комментарии, пояснения или вводные слова.
-- НЕ сокращай и не пересказывай — переводи полностью.
+    def _override_path(self, name: str) -> Path:
+        return self.overrides_dir / f"{name}.txt"
 
-## Входные данные
-Имя файла: {{filename}}
+    def _default_path(self, name: str) -> Path:
+        return self.defaults_dir / f"{name}.txt"
 
-Текст:
-{{text}}
+    # ------------------------------------------------------------- чтение
 
-## Результат
-Верни только переведённый текст, без дополнительных пояснений.""",
-            
-            "annotate": """# Промпт: Создание краткого пересказа документа
+    def raw(self, name: str) -> str:
+        """Текст промпта: переопределение, иначе встроенный шаблон."""
+        name = self._validate_name(name)
+        override = self._override_path(name)
+        path = override if override.exists() else self._default_path(name)
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError as error:
+            raise PromptError(f"Не удалось прочитать промпт «{name}»: {error}") from error
 
-## Роль
-Ты — профессиональный аналитик документов. Твоя задача — составить краткий, но содержательный пересказ.
+    def default_raw(self, name: str) -> str:
+        name = self._validate_name(name)
+        try:
+            return self._default_path(name).read_text(encoding="utf-8")
+        except OSError as error:
+            raise PromptError(
+                f"Встроенный промпт «{name}» не найден: {error}"
+            ) from error
 
-## Задача
-Проанализируй текст документа и составь краткий пересказ его содержимого на РУССКОМ языке.
+    def is_overridden(self, name: str) -> bool:
+        return self._override_path(self._validate_name(name)).exists()
 
-## Требования к пересказу
-- Объём: строго не более {{max_chars}} символов.
-- Структура: 2–4 абзаца, каждый посвящён отдельному аспекту.
-- Содержание: о чём документ, ключевые моменты, основные выводы.
-- Стиль: деловой, нейтральный, без эмоциональных оценок.
-- НЕ используй маркированные списки — только связный текст.
-- НЕ придумывай факты, которых нет в тексте.
+    # ------------------------------------------------------------- рендер
 
-## Входные данные
-Имя файла: {{filename}}
+    def render(self, name: str, **context) -> str:
+        name = self._validate_name(name)
+        try:
+            template = Template(self.raw(name), undefined=StrictUndefined)
+            return template.render(**context)
+        except UndefinedError as error:
+            raise PromptError(
+                f"В промпте «{name}» используется неизвестная переменная: {error}"
+            ) from error
+        except TemplateError as error:
+            raise PromptError(f"Ошибка шаблона промпта «{name}»: {error}") from error
 
-Текст документа:
-{{text}}
+    # ------------------------------------------------------------- запись
 
-## Результат
-Краткий пересказ:""",
-            
-            "review": """# Промпт: Проверка и редактирование пересказа
+    def save(self, name: str, content: str) -> None:
+        name = self._validate_name(name)
+        content = (content or "").strip()
+        if not content:
+            raise PromptError("Промпт не может быть пустым.")
+        if len(content) > _MAX_PROMPT_LENGTH:
+            raise PromptError(f"Промпт длиннее {_MAX_PROMPT_LENGTH} символов.")
 
-## Роль
-Ты — эксперт-редактор, проверяющий достоверность пересказа документов.
+        # Проверяем синтаксис и обязательные переменные до записи.
+        try:
+            template = Template(content, undefined=StrictUndefined)
+        except TemplateError as error:
+            raise PromptError(f"Ошибка шаблона: {error}") from error
 
-## Задача
-Проверь предложенный пересказ на соответствие тексту оригинала.
+        dummy = {variable: "x" for variable in PROMPT_VARIABLES[name]}
+        try:
+            template.render(**dummy)
+        except UndefinedError as error:
+            raise PromptError(
+                f"В промпте используются переменные, которых нет в pipeline: {error}"
+            ) from error
 
-## Критерии проверки
-✅ **ПЕРЕСКАЗ СЧИТАЕТСЯ КОРРЕКТНЫМ, если:**
-- Все факты соответствуют оригиналу.
-- Нет вымышленной информации.
-- Основные моменты документа отражены.
-- Нет критических искажений смысла.
+        self.overrides_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self._override_path(name).write_text(content + "\n", encoding="utf-8")
+        except OSError as error:
+            raise PromptError(f"Не удалось сохранить промпт: {error}") from error
 
-❌ **ПЕРЕСКАЗ ТРЕБУЕТ ИСПРАВЛЕНИЯ, только если:**
-- Есть факты, которых НЕТ в оригинале (вымысел).
-- Есть противоречия с текстом оригинала.
-- Упущены КЛЮЧЕВЫЕ моменты (не второстепенные детали).
+    def reset(self, name: str) -> bool:
+        """Удаляет переопределение. Возвращает True, если оно было."""
+        name = self._validate_name(name)
+        path = self._override_path(name)
+        if path.exists():
+            path.unlink()
+            return True
+        return False
 
-## Важно
-- НЕ ищи мелкие неточности — проверяй только существенные ошибки.
-- Если пересказ корректен — НЕ исправляй его без необходимости.
-- Мелкие стилистические различия — НЕ считаются ошибкой.
-
-## Формат ответа
-Обязательно отвечай СТРОГО в следующем формате:
-
-===СТАТУС===
-[PASS или FAIL]
-
-===ОТЧЁТ===
-[Краткий отчёт: что проверено, есть ли проблемы. Если PASS — напиши "Пересказ корректен, замечаний нет."]
-
-===ПЕРЕСКАЗ===
-[Финальный пересказ. Если PASS — скопируй исходный без изменений. Если FAIL — исправленная версия.]
-
-===КОНЕЦ===
-
-## Входные данные
-Текст оригинала:
-{{original_text}}
-
-Предложенный пересказ:
-{{annotation}}
-
-## Результат""",
-            
-            "fix": """# Промпт: Устранение замечаний в пересказе
-
-## Роль
-Ты — профессиональный редактор, устраняющий замечания в пересказе.
-
-## Задача
-Исправь пересказ документа с учётом замечаний проверки.
-
-## Правила
-- Устрани ВСЕ указанные замечания.
-- Сохрани структуру из 2–4 абзацев.
-- Объём: строго не более {{max_chars}} символов.
-- НЕ добавляй новые факты, которых нет в оригинале.
-- НЕ удлиняй текст сверх необходимого.
-
-## Входные данные
-Текст оригинала:
-{{original_text}}
-
-Текущий пересказ:
-{{annotation}}
-
-Замечания для устранения:
-{{issues}}
-
-## Результат
-Исправленный пересказ:""",
-        }
-        
-        return defaults.get(prompt_name, "")
-    
-    def save_template(self, prompt_name: str, content: str):
-        """Сохраняет промт в файл."""
-        file_path = self.prompts_dir / f"{prompt_name}.txt"
-        
-        # Создаём директорию если нет
-        self.prompts_dir.mkdir(parents=True, exist_ok=True)
-        
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.write(content)
-        
-        # Очищаем кэш для этого промта
-        if prompt_name in self._cache:
-            del self._cache[prompt_name]
-    
-    def reload(self):
-        """Перезагружает все промпты из файлов (полезно при разработке)."""
-        self._cache.clear()
-
-
-# Глобальный экземпляр
-prompt_loader = PromptLoader()
+    def describe(self) -> Dict[str, dict]:
+        """Состояние всех промптов для интерфейса."""
+        result: Dict[str, dict] = {}
+        for name in PROMPT_NAMES:
+            result[name] = {
+                "title": PROMPT_TITLES[name],
+                "content": self.raw(name),
+                "default": self.default_raw(name),
+                "overridden": self.is_overridden(name),
+                "variables": list(PROMPT_VARIABLES[name]),
+            }
+        return result

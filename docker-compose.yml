@@ -1,29 +1,28 @@
-# Docker Compose для Аннотатора документов
-# Версия: 1.0
-
-version: '3.8'
-
 services:
   annotator:
     build: .
-    image: annotator:v1
-    container_name: ollama-annotator
+    image: annotator:2
+    container_name: annotator
     ports:
       - "8000:8000"
     environment:
-      - OLLAMA_MODE=local
-    restart: unless-stopped
-    
-    # Для Linux: раскомментируй строку ниже
-    # network_mode: host
-    
-    # Для Windows/Mac: Docker автоматически использует host.docker.internal
+      - OLLAMA_URL=http://host.docker.internal:11434
+      - DATA_DIR=/data
+      - MAX_UPLOAD_MB=50
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    
-    # Логи
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
+    volumes:
+      - annotator-data:/data
+      # Для режима «Папка» смонтируйте документы с хоста, например:
+      # - C:/Documents:/documents
+      # и указывайте в интерфейсе путь /documents.
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  annotator-data:
