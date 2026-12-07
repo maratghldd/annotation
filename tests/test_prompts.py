@@ -60,3 +60,28 @@ def test_describe_contains_all_prompts(store):
         assert described[name]["content"]
         assert described[name]["title"]
         assert described[name]["variables"]
+
+
+def test_describe_contains_variable_hints(store):
+    described = store.describe()
+    details = described["translate"]["variable_details"]
+    names = [item["name"] for item in details]
+    assert names == ["filename", "part", "parts", "text"]
+    assert all(item["description"] for item in details)
+
+
+def test_syntax_error_is_explained(store):
+    with pytest.raises(PromptError) as error:
+        store.save("translate", "Перевод: {{ text } цук")
+    message = str(error.value)
+    assert "строке" in message
+    assert "{{ имя }}" in message
+    assert "expected token" not in message
+
+
+def test_unknown_variable_error_lists_allowed(store):
+    with pytest.raises(PromptError) as error:
+        store.save("translate", "Перевод: {{ missing }}")
+    message = str(error.value)
+    assert "Неизвестные переменные" in message
+    assert "{{ text }}" in message

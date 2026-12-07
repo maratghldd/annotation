@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ru" data-theme="light">
 <head>
   <meta charset="utf-8">
@@ -38,8 +38,7 @@
     <div class="brand">
       <img class="brand-logo" src="/static/images/logo.png" alt="ИКСИ">
       <div class="brand-text">
-        <span class="brand-title">Аннотатор</span>
-        <span class="brand-sub">локальные модели Ollama</span>
+        <span class="brand-title">Аннотирование документов</span>
       </div>
     </div>
     <div class="topbar-actions">
@@ -135,8 +134,7 @@
           </div>
         </label>
       </div>
-      <div class="row-between">
-        <p class="hint">Вложенные папки сохраняются в структуре результатов.</p>
+      <div class="panel-actions">
         <button id="btnRunFolder" class="btn btn-primary" type="button">
           <svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>
           <span>Запустить</span>
@@ -251,7 +249,7 @@
 
   <footer class="footer">
     <span>Локальная Ollama · <span id="ollamaUrlFooter">—</span></span>
-    <span>Данные не покидают компьютер · v{{ version }}</span>
+    <span>Данные не покидают компьютер</span>
   </footer>
 </main>
 
@@ -293,8 +291,14 @@
           <input id="maxChunks" type="number" min="1" max="200" step="1">
         </label>
       </div>
-      <p class="hint">Длинные документы обрабатываются по фрагментам: конспект каждого, затем общая аннотация.</p>
-      <p class="hint">Параметры применяются к новым запускам и к кнопкам «Перегенерировать» и «Устранить».</p>
+      <div class="note-block">
+        <p>Документ, длиннее одного фрагмента, обрабатывается частями: по каждому
+        фрагменту модель делает конспект, затем из конспектов собирается общая
+        аннотация. Так учитывается весь документ, а не только его начало.</p>
+        <p>«Максимум фрагментов» ограничивает объём текста, который попадёт в
+        обработку. Параметры применяются к новым запускам и к кнопкам
+        «Перегенерировать» и «Устранить».</p>
+      </div>
     </div>
 
     <div id="settingsPrompts" hidden>
@@ -302,12 +306,16 @@
         <span>Шаблон</span>
         <select id="promptSelect"></select>
       </label>
-      <p class="hint" id="promptMeta"></p>
-      <textarea id="promptText" class="textarea" rows="16" spellcheck="false" aria-label="Текст промпта"></textarea>
-      <div class="row-between">
+      <div id="promptMeta" class="prompt-vars"></div>
+      <label class="field">
+        <span>Текст шаблона</span>
+        <textarea id="promptText" class="textarea" rows="16" spellcheck="false"></textarea>
+      </label>
+      <p id="promptError" class="form-error" role="alert" hidden></p>
+      <div class="row-between prompt-actions">
         <span class="hint" id="promptHint"></span>
         <div class="actions">
-          <button id="btnResetPrompt" class="btn btn-ghost btn-sm" type="button">Сбросить</button>
+          <button id="btnResetPrompt" class="btn btn-ghost btn-sm" type="button" title="Отменить несохранённые изменения или вернуть встроенный шаблон">Сбросить</button>
           <button id="btnSavePrompt" class="btn btn-primary btn-sm" type="button">Сохранить</button>
         </div>
       </div>

@@ -98,6 +98,20 @@ ollama list
 порядок или содержимое. Для таких документов нужен внешний layout-aware
 парсер (например, Docling или Marker) — он heavy и подключается отдельно.
 
+### CUDA на RTX 5090
+
+Если Ollama падает с `CUDA error: device kernel image is invalid` (встречается
+на RTX 5090 с драйвером 62x и сборкой CUDA 13), переключите её на CUDA 12
+и отключите flash attention:
+
+```bat
+setx OLLAMA_LLM_LIBRARY cuda_v12
+setx OLLAMA_FLASH_ATTENTION 0
+```
+
+Затем перезапустите Ollama. Проверено на `qwen3.6:35b`: MoE-модели снова
+работают.
+
 ## Настройки
 
 Все параметры читаются из переменных окружения при старте.

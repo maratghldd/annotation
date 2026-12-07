@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 APP_NAME = "Аннотатор документов"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = BASE_DIR / "data"

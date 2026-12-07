@@ -962,26 +962,65 @@
     if (names.length) select.value = state.promptName;
   }
 
+  function renderPromptMeta(prompt) {
+    const details = Array.isArray(prompt.variable_details) && prompt.variable_details.length
+      ? prompt.variable_details
+      : (prompt.variables || []).map((name) => ({ name, description: '' }));
+
+    const items = details
+      .map((item) => {
+        const description = item.description ? ` — ${escapeHtml(item.description)}` : '';
+        return `<li><span class="var-token">{{ ${escapeHtml(item.name)} }}</span>${description}</li>`;
+      })
+      .join('');
+
+    $('promptMeta').innerHTML = `
+      <div class="prompt-vars-title">Переменные шаблона</div>
+      <ul class="prompt-vars-list">${items}</ul>
+    `;
+  }
+
+  function clearPromptError() {
+    const error = $('promptError');
+    error.textContent = '';
+    error.hidden = true;
+  }
+
+  function showPromptError(message) {
+    const error = $('promptError');
+    error.textContent = message;
+    error.hidden = false;
+    error.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function refreshPromptHint() {
+    const prompt = state.prompts && state.prompts[state.promptName];
+    if (!prompt) return;
+    const dirty = $('promptText').value !== prompt.content;
+    $('promptHint').textContent = dirty
+      ? 'Есть несохранённые изменения.'
+      : prompt.overridden
+        ? 'Используется ваш изменённый шаблон.'
+        : 'Встроенный шаблон.';
+  }
+
   function selectPrompt(name) {
     if (!state.prompts || !state.prompts[name]) return;
     state.promptName = name;
     $('promptSelect').value = name;
     const prompt = state.prompts[name];
     $('promptText').value = prompt.content;
-    $('promptMeta').textContent = `Переменные: ${prompt.variables
-      .map((variable) => `{{ ${variable} }}`)
-      .join(', ')}`;
-    $('promptHint').textContent = prompt.overridden
-      ? 'Используется ваш изменённый шаблон.'
-      : 'Встроенный шаблон.';
-    $('btnResetPrompt').disabled = !prompt.overridden;
+    clearPromptError();
+    renderPromptMeta(prompt);
+    refreshPromptHint();
   }
 
   async function savePrompt() {
     const name = state.promptName;
     const content = $('promptText').value;
+    clearPromptError();
     if (!content.trim()) {
-      toast('Промпт не может быть пустым.', 'warn');
+      showPromptError('Промпт не может быть пустым.');
       return;
     }
     const button = $('btnSavePrompt');
@@ -996,7 +1035,7 @@
       selectPrompt(name);
       toast('Промпт сохранён. Применится к следующим запускам.', 'success');
     } catch (error) {
-      toast(error.message, 'error', 8000);
+      showPromptError(error.message);
     } finally {
       button.disabled = false;
     }
@@ -1004,7 +1043,23 @@
 
   async function resetPrompt() {
     const name = state.promptName;
-    if (!state.prompts || !state.prompts[name] || !state.prompts[name].overridden) return;
+    const prompt = state.prompts && state.prompts[name];
+    if (!prompt) return;
+
+    clearPromptError();
+
+    // Сначала отменяем несохранённые правки, затем (повторным нажатием)
+    // можно вернуть встроенный шаблон.
+    if ($('promptText').value !== prompt.content) {
+      $('promptText').value = prompt.content;
+      refreshPromptHint();
+      toast('Несохранённые изменения отменены.', 'info', 2000);
+      return;
+    }
+    if (!prompt.overridden) {
+      toast('Шаблон уже встроенный.', 'info', 2000);
+      return;
+    }
     if (!window.confirm('Вернуть встроенный шаблон? Ваши изменения будут удалены.')) return;
 
     try {
@@ -1014,7 +1069,7 @@
       selectPrompt(name);
       toast('Восстановлен встроенный шаблон.', 'success');
     } catch (error) {
-      toast(error.message, 'error', 6000);
+      showPromptError(error.message);
     }
   }
 
@@ -1312,6 +1367,10 @@
     });
 
     $('promptSelect').addEventListener('change', () => selectPrompt($('promptSelect').value));
+    $('promptText').addEventListener('input', () => {
+      clearPromptError();
+      refreshPromptHint();
+    });
     $('btnSavePrompt').addEventListener('click', savePrompt);
     $('btnResetPrompt').addEventListener('click', resetPrompt);
 
