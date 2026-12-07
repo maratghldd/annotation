@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-APP_NAME = "Аннотатор документов"
+APP_NAME = "Аннотирование документов"
 APP_VERSION = "2.0.1"
 
 BASE_DIR = Path(__file__).resolve().parent
