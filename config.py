@@ -92,6 +92,10 @@ class Settings:
     max_upload_mb: int
     task_ttl_hours: int
 
+    chat_context_chars: int
+    chat_history_messages: int
+    chat_reply_tokens: int
+
     host: str
     port: int
     log_level: str
@@ -152,6 +156,9 @@ def load_settings() -> Settings:
         ocr_dpi=_env_int("OCR_DPI", 200, 100, 400),
         max_upload_mb=_env_int("MAX_UPLOAD_MB", 50, 1, 500),
         task_ttl_hours=_env_int("TASK_TTL_HOURS", 6, 1, 168),
+        chat_context_chars=_env_int("CHAT_CONTEXT_CHARS", 12000, 2000, 30000),
+        chat_history_messages=_env_int("CHAT_HISTORY_MESSAGES", 10, 0, 40),
+        chat_reply_tokens=_env_int("CHAT_REPLY_TOKENS", 600, 100, 2000),
         host=_env_str("HOST", "127.0.0.1"),
         port=_env_int("PORT", 8000, 1, 65535),
         log_level=_env_str("LOG_LEVEL", "INFO").upper(),

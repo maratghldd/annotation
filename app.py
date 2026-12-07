@@ -34,6 +34,7 @@ from core import (
     OllamaClient,
     OllamaError,
     OllamaUnavailable,
+    PipelineError,
     PipelineOptions,
     PromptError,
     PromptStore,
@@ -43,6 +44,7 @@ from core import (
     run_folder_job,
     write_report,
 )
+from core.chat import build_chat_context, clean_chat_reply, format_chat_history
 from core.processing import DocumentProcessor
 from core.prompts import PROMPT_NAMES
 from core.tasks import Task
@@ -171,6 +173,18 @@ class TitlePayload(BaseModel):
 
 class PromptPayload(BaseModel):
     content: str = Field(..., min_length=1, max_length=20000)
+
+
+class ChatPayload(ReprocessPayload):
+    message: str = Field(..., min_length=1, max_length=2000)
+
+    @field_validator("message")
+    @classmethod
+    def _clean_message(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("Вопрос не может быть пустым")
+        return value
 
 
 # ------------------------------------------------------------------ утилиты
@@ -583,6 +597,90 @@ def update_title(task_id: str, result_id: str, payload: TitlePayload):
         raise HTTPException(status_code=404, detail="Результат не найден.")
     write_report(store, task_id)
     return {"result": updated}
+
+
+# --------------------------------------------------------------- чат по файлу
+
+
+@app.get("/api/results/{task_id}/{result_id}/chat")
+def get_result_chat(task_id: str, result_id: str):
+    _, result = _get_result(task_id, result_id)
+    if result.get("status") != "success":
+        raise HTTPException(
+            status_code=409, detail="Чат доступен только для обработанных документов."
+        )
+    return {
+        "messages": store.get_chat(task_id, result_id),
+        "title": result.get("title") or "",
+        "file_name": result.get("relative_path") or result.get("original_name") or "",
+    }
+
+
+@app.post("/api/results/{task_id}/{result_id}/chat")
+def ask_result_chat(task_id: str, result_id: str, payload: ChatPayload):
+    task, result = _get_result(task_id, result_id)
+    if result.get("status") != "success":
+        raise HTTPException(
+            status_code=409, detail="Чат доступен только для обработанных документов."
+        )
+
+    question = payload.message.strip()
+    models = _models_from(payload)
+    _ensure_models_available(models)
+    path = _result_path(task, result)
+
+    context = ""
+    try:
+        text = _processor(NullReporter()).extract_text(path)
+        context = build_chat_context(
+            text, question, budget_chars=settings.chat_context_chars
+        )
+    except (PipelineError, OSError) as error:
+        logger.warning("Не удалось прочитать документ для чата: %s", error)
+
+    history = store.get_chat(task_id, result_id)
+    history_text = (
+        format_chat_history(history, settings.chat_history_messages) or "—"
+    )
+
+    try:
+        prompt = prompts.render(
+            "chat",
+            annotation=result.get("title") or "—",
+            context=context or "—",
+            history=history_text,
+            question=question,
+        )
+    except PromptError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    client = _client()
+    try:
+        reply = client.generate(
+            models.annotate,
+            prompt,
+            temperature=0.3,
+            num_predict=settings.chat_reply_tokens,
+        )
+    except OllamaUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except OllamaError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+
+    reply = clean_chat_reply(reply)
+    if not reply:
+        raise HTTPException(status_code=422, detail="Модель вернула пустой ответ.")
+
+    store.append_chat(task_id, result_id, "user", question)
+    store.append_chat(task_id, result_id, "assistant", reply)
+    return {"reply": reply, "messages": store.get_chat(task_id, result_id)}
+
+
+@app.delete("/api/results/{task_id}/{result_id}/chat")
+def clear_result_chat(task_id: str, result_id: str):
+    _get_result(task_id, result_id)
+    store.clear_chat(task_id, result_id)
+    return {"ok": True, "messages": []}
 
 
 @app.post("/api/results/{task_id}/{result_id}/regenerate")

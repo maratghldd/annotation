@@ -14,7 +14,7 @@ from jinja2 import StrictUndefined, Template, TemplateError, TemplateSyntaxError
 
 from .errors import PromptError
 
-PROMPT_NAMES: Tuple[str, ...] = ("translate", "digest", "annotate", "review", "fix")
+PROMPT_NAMES: Tuple[str, ...] = ("translate", "digest", "annotate", "review", "fix", "chat")
 
 PROMPT_TITLES: Dict[str, str] = {
     "translate": "Перевод",
@@ -22,6 +22,7 @@ PROMPT_TITLES: Dict[str, str] = {
     "annotate": "Аннотация",
     "review": "Проверка",
     "fix": "Исправление",
+    "chat": "Чат по документу",
 }
 
 # Переменные, которые pipeline передаёт в каждый шаблон.
@@ -31,6 +32,7 @@ PROMPT_VARIABLES: Dict[str, Tuple[str, ...]] = {
     "annotate": ("filename", "max_chars", "text"),
     "review": ("original_text", "annotation"),
     "fix": ("original_text", "annotation", "issues", "max_chars"),
+    "chat": ("annotation", "context", "history", "question"),
 }
 
 # Пояснения для интерфейса: что означает каждая переменная.
@@ -41,8 +43,11 @@ PROMPT_VARIABLE_HINTS: Dict[str, str] = {
     "parts": "общее количество фрагментов",
     "max_chars": "предельная длина результата в символах",
     "original_text": "исходный текст или конспекты фрагментов, с которыми сверяется аннотация",
-    "annotation": "аннотация, которую нужно проверить или исправить",
+    "annotation": "аннотация документа",
     "issues": "замечания проверки, которые нужно устранить",
+    "context": "наиболее релевантные фрагменты документа",
+    "history": "предыдущие сообщения диалога",
+    "question": "вопрос пользователя",
 }
 
 _SIMPLE_VARIABLE_RE = re.compile(r"{{\s*([A-Za-z_][A-Za-z0-9_]*)\s*}}")

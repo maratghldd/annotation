@@ -159,6 +159,7 @@ class OllamaClient:
         prompt: str,
         cancel: CancelCheck = None,
         temperature: float = 0.2,
+        num_predict: Optional[int] = None,
     ) -> str:
         """Отправляет промпт модели и возвращает текст ответа.
 
@@ -168,12 +169,16 @@ class OllamaClient:
         if not model:
             raise OllamaError("Не указана модель Ollama.")
 
+        options = {"temperature": temperature}
+        if num_predict:
+            options["num_predict"] = int(num_predict)
+
         payload = {
             "model": model,
             "prompt": prompt,
             "stream": True,
             "think": False,
-            "options": {"temperature": temperature},
+            "options": options,
         }
         if self.keep_alive:
             payload["keep_alive"] = self.keep_alive

@@ -31,6 +31,8 @@
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v5M14 11v5"/></symbol>
   <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></symbol>
 </svg>
 
 <header class="topbar">
@@ -362,6 +364,32 @@
 </dialog>
 
 <div id="toasts" class="toasts" aria-live="polite"></div>
+
+<div id="chatOverlay" class="chat-overlay" hidden></div>
+<aside id="chatPanel" class="chat-panel" hidden aria-labelledby="chatTitle">
+  <div class="chat-head">
+    <div class="chat-head-text">
+      <h2 id="chatTitle">Чат по документу</h2>
+      <span id="chatSubtitle" class="hint"></span>
+    </div>
+    <div class="chat-head-actions">
+      <button id="btnChatClear" class="icon-btn" type="button" title="Очистить историю" aria-label="Очистить историю">
+        <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
+      </button>
+      <button id="btnChatClose" class="icon-btn" type="button" title="Закрыть" aria-label="Закрыть">
+        <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+      </button>
+    </div>
+  </div>
+  <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
+  <form id="chatForm" class="chat-form">
+    <textarea id="chatInput" class="chat-input" rows="2" placeholder="Спросите по документу…" aria-label="Вопрос по документу"></textarea>
+    <button id="btnChatSend" class="btn btn-primary" type="submit" title="Отправить">
+      <svg class="icon" aria-hidden="true"><use href="#i-send"></use></svg>
+      <span>Отправить</span>
+    </button>
+  </form>
+</aside>
 
 <script src="/static/app.js?v={{ version }}"></script>
 </body>

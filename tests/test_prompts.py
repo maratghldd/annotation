@@ -20,6 +20,19 @@ def test_render_default_prompt(store):
     assert "a.docx" in text
 
 
+def test_render_chat_prompt(store):
+    text = store.render(
+        "chat",
+        annotation="Аннотация",
+        context="Фрагмент документа",
+        history="Пользователь: вопрос",
+        question="Что в документе?",
+    )
+    assert "Аннотация" in text
+    assert "Фрагмент документа" in text
+    assert "Что в документе?" in text
+
+
 def test_save_and_reset_override(store):
     store.save("annotate", "Своя инструкция на {{ max_chars }} символов: {{ text }}")
     assert store.is_overridden("annotate")

@@ -29,7 +29,7 @@ class FakeOllama:
     def warm_up(self, model):
         return None
 
-    def generate(self, model, prompt, cancel=None, temperature=0.2):
+    def generate(self, model, prompt, cancel=None, temperature=0.2, num_predict=None):
         if "Переведи фрагмент документа" in prompt:
             return "Переведённый текст."
         if "Составь конспект фрагмента" in prompt:
@@ -43,6 +43,8 @@ class FakeOllama:
                 "===ПЕРЕСКАЗ===\nАннотация тестового документа о поставке оборудования.\n"
                 "===КОНЕЦ==="
             )
+        if "Вопрос:" in prompt and "Фрагменты документа:" in prompt:
+            return "В документе сказано: поставка оборудования по договору."
         if "Исправь аннотацию" in prompt:
             return "Исправленная аннотация тестового документа."
         raise AssertionError("Неизвестный промпт: " + prompt[:120])
@@ -212,6 +214,39 @@ def test_regenerate_endpoint(client, tmp_path):
     )
     assert response.status_code == 200, response.text
     assert response.json()["result"]["title"].startswith("Аннотация тестового")
+
+
+def test_chat_endpoint(client, tmp_path):
+    source = tmp_path / "src"
+    write_docx(source / "doc.docx", "Договор поставки оборудования Starlink.")
+    output = tmp_path / "out"
+    task_id = client.post("/api/tasks/folder", json=base_payload(source, output)).json()["id"]
+    wait_terminal(client, task_id)
+    result = client.get(f"/api/results/{task_id}").json()["results"][0]
+
+    history = client.get(f"/api/results/{task_id}/{result['id']}/chat")
+    assert history.status_code == 200
+    assert history.json()["messages"] == []
+
+    payload = {**base_payload(source, output), "message": "Что сказано про Starlink?"}
+    reply = client.post(f"/api/results/{task_id}/{result['id']}/chat", json=payload)
+    assert reply.status_code == 200, reply.text
+    assert "Starlink" in reply.json()["reply"] or "поставка" in reply.json()["reply"]
+    assert len(reply.json()["messages"]) == 2
+
+    stored = client.get(f"/api/results/{task_id}/{result['id']}/chat").json()
+    assert len(stored["messages"]) == 2
+    assert stored["messages"][0]["role"] == "user"
+
+    cleared = client.delete(f"/api/results/{task_id}/{result['id']}/chat")
+    assert cleared.status_code == 200
+    assert client.get(f"/api/results/{task_id}/{result['id']}/chat").json()["messages"] == []
+
+    empty = client.post(
+        f"/api/results/{task_id}/{result['id']}/chat",
+        json={**base_payload(source, output), "message": "   "},
+    )
+    assert empty.status_code == 422
 
 
 def test_folder_validation(client, tmp_path):

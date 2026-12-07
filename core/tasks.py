@@ -25,6 +25,7 @@ TERMINAL_STATUSES = frozenset({STATUS_COMPLETED, STATUS_FAILED, STATUS_CANCELLED
 
 _MAX_LOG_LINES = 20000
 _MAX_TASKS = 200
+_MAX_CHAT_MESSAGES = 40
 
 
 @dataclass
@@ -45,6 +46,7 @@ class Task:
     logs: List[str] = field(default_factory=list)
     results: List[dict] = field(default_factory=list)
     created_files: List[str] = field(default_factory=list)
+    chats: Dict[str, List[dict]] = field(default_factory=dict)
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
 
@@ -178,6 +180,32 @@ class TaskStore:
                     result.update(changes)
                     return dict(result)
             return None
+
+    # ------------------------------------------------------------------- чат
+
+    def get_chat(self, task_id: str, result_id: str) -> List[dict]:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return []
+            return [dict(message) for message in task.chats.get(result_id, [])]
+
+    def append_chat(self, task_id: str, result_id: str, role: str, content: str) -> None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return
+            messages = task.chats.setdefault(result_id, [])
+            messages.append({"role": role, "content": str(content), "ts": time.time()})
+            overflow = len(messages) - _MAX_CHAT_MESSAGES
+            if overflow > 0:
+                del messages[:overflow]
+
+    def clear_chat(self, task_id: str, result_id: str) -> None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is not None:
+                task.chats.pop(result_id, None)
 
     @staticmethod
     def _append_log_locked(task: Task, message: str) -> None:

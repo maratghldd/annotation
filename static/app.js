@@ -16,7 +16,7 @@
     failed: ['Ошибка', 'is-err'],
     cancelled: ['Остановлено', 'is-warn'],
   };
-  const PROMPT_ORDER = ['translate', 'digest', 'annotate', 'review', 'fix'];
+  const PROMPT_ORDER = ['translate', 'digest', 'annotate', 'review', 'fix', 'chat'];
 
   const state = {
     config: null,
@@ -37,6 +37,7 @@
     prompts: null,
     promptName: 'translate',
     browse: { target: null, path: '', parent: null },
+    chat: { taskId: null, resultId: null, messages: [], busy: false },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -422,6 +423,7 @@
   }
 
   function beginTask(task) {
+    closeChat();
     state.taskId = task.id;
     localStorage.setItem(KEY_TASK, task.id);
     state.logOffset = 0;
@@ -674,6 +676,9 @@
     const open = item.status === 'success'
       ? `<a class="icon-btn" href="/api/files/${encodeURIComponent(state.taskId)}/${encodeURIComponent(item.id)}" target="_blank" rel="noopener" title="Открыть файл" aria-label="Открыть файл">${icon('external')}</a>`
       : '';
+    const chat = item.status === 'success'
+      ? `<button class="icon-btn" type="button" data-action="chat" title="Спросить по документу" aria-label="Спросить по документу">${icon('chat')}</button>`
+      : '';
     const info = item.review_report
       ? `<button class="icon-btn" type="button" data-action="review" title="Отчёт проверки" aria-label="Отчёт проверки">${icon('info')}</button>`
       : '';
@@ -700,6 +705,7 @@
       <td class="cell-actions">
         <div class="row-actions">
           ${open}
+          ${chat}
           <button class="icon-btn" type="button" data-action="regen" title="Перегенерировать" aria-label="Перегенерировать">${icon('refresh')}</button>
           ${fix}
           ${copy}
@@ -854,6 +860,149 @@
     $('reviewStatus').innerHTML = `${reviewBadge(item.review_status)} <span class="hint">${status}</span>`;
     $('reviewReport').textContent = item.review_report || 'Отчёт отсутствует.';
     $('reviewDialog').showModal();
+  }
+
+  // --------------------------------------------------------------- чат
+
+  function openChat(id) {
+    const item = state.results.find((entry) => entry.id === id);
+    if (!item || item.status !== 'success') return;
+
+    state.chat.taskId = state.taskId;
+    state.chat.resultId = id;
+    state.chat.messages = [];
+    state.chat.busy = false;
+    $('chatTitle').textContent = 'Чат по документу';
+    $('chatSubtitle').textContent = item.relative_path || item.original_name || item.file_name || '';
+    $('chatInput').value = '';
+    $('chatPanel').hidden = false;
+    $('chatOverlay').hidden = false;
+    document.body.classList.add('chat-open');
+    renderChat();
+    loadChatHistory();
+    setTimeout(() => $('chatInput').focus(), 80);
+  }
+
+  function closeChat() {
+    if ($('chatPanel').hidden) return;
+    $('chatPanel').hidden = true;
+    $('chatOverlay').hidden = true;
+    document.body.classList.remove('chat-open');
+    state.chat.taskId = null;
+    state.chat.resultId = null;
+    state.chat.messages = [];
+    state.chat.busy = false;
+  }
+
+  async function loadChatHistory() {
+    if (!state.chat.taskId || !state.chat.resultId) return;
+    const taskId = state.chat.taskId;
+    const resultId = state.chat.resultId;
+    try {
+      const data = await api(`/api/results/${taskId}/${resultId}/chat`);
+      if (state.chat.taskId !== taskId || state.chat.resultId !== resultId) return;
+      state.chat.messages = data.messages || [];
+      if (data.file_name) $('chatSubtitle').textContent = data.file_name;
+      renderChat();
+    } catch (error) {
+      toast(error.message, 'error', 6000);
+      closeChat();
+    }
+  }
+
+  function renderChat() {
+    const box = $('chatMessages');
+    const messages = state.chat.messages;
+    if (!messages.length && !state.chat.busy) {
+      box.innerHTML = '<div class="chat-empty">Спросите о содержании документа — модель ответит с опорой на текст и аннотацию.</div>';
+      return;
+    }
+
+    const html = messages
+      .map((message) => {
+        const role = message.role === 'user' ? 'user' : 'assistant';
+        const errorClass = message.error ? ' chat-msg--error' : '';
+        return `<div class="chat-msg chat-msg--${role}${errorClass}">${escapeHtml(message.content || '')}</div>`;
+      })
+      .join('');
+    const typing = state.chat.busy
+      ? '<div class="chat-msg chat-msg--assistant chat-typing"><span class="spinner"></span><span>Модель отвечает…</span></div>'
+      : '';
+    box.innerHTML = html + typing;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function sendChat(rawMessage) {
+    const message = (rawMessage || '').trim();
+    if (!message || state.chat.busy || !state.chat.resultId) return;
+    if (!validateModels()) return;
+
+    const taskId = state.chat.taskId;
+    const resultId = state.chat.resultId;
+    state.chat.messages.push({ role: 'user', content: message });
+    state.chat.busy = true;
+    $('chatInput').value = '';
+    $('btnChatSend').disabled = true;
+    renderChat();
+
+    try {
+      const data = await api(`/api/results/${taskId}/${resultId}/chat`, {
+        method: 'POST',
+        json: { message, ...collectModels(), ...collectOptions() },
+      });
+      if (state.chat.taskId !== taskId || state.chat.resultId !== resultId) return;
+      state.chat.messages = data.messages || [
+        ...state.chat.messages,
+        { role: 'assistant', content: data.reply },
+      ];
+    } catch (error) {
+      if (state.chat.taskId === taskId && state.chat.resultId === resultId) {
+        state.chat.messages.push({
+          role: 'assistant',
+          content: `Не удалось получить ответ: ${error.message}`,
+          error: true,
+        });
+      }
+    } finally {
+      state.chat.busy = false;
+      $('btnChatSend').disabled = false;
+      renderChat();
+      $('chatInput').focus();
+    }
+  }
+
+  async function clearChat() {
+    if (!state.chat.taskId || !state.chat.resultId) return;
+    if (!window.confirm('Очистить историю чата?')) return;
+    try {
+      await api(`/api/results/${state.chat.taskId}/${state.chat.resultId}/chat`, {
+        method: 'DELETE',
+      });
+      state.chat.messages = [];
+      renderChat();
+      toast('История чата очищена.', 'info', 1800);
+    } catch (error) {
+      toast(error.message, 'error', 5000);
+    }
+  }
+
+  function bindChat() {
+    $('btnChatClose').addEventListener('click', closeChat);
+    $('chatOverlay').addEventListener('click', closeChat);
+    $('btnChatClear').addEventListener('click', clearChat);
+    $('chatForm').addEventListener('submit', (event) => {
+      event.preventDefault();
+      sendChat($('chatInput').value);
+    });
+    $('chatInput').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        sendChat($('chatInput').value);
+      }
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !$('chatPanel').hidden) closeChat();
+    });
   }
 
   // ------------------------------------------------------------- запуск
@@ -1257,6 +1406,10 @@
         openReview(id);
         return;
       }
+      if (button.dataset.action === 'chat') {
+        openChat(id);
+        return;
+      }
       if (button.dataset.action === 'regen') {
         regenerateResult(id, button);
         return;
@@ -1426,6 +1579,7 @@
     bindResults();
     bindExport();
     bindDialogs();
+    bindChat();
     bindBrowse();
     bindShortcuts();
 
