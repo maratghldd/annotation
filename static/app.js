@@ -83,6 +83,20 @@
     return `${minutes}:${String(rest).padStart(2, '0')}`;
   }
 
+  function pluralizeRu(count, one, few, many) {
+    const value = Math.abs(Number(count) || 0);
+    const lastTwo = value % 100;
+    const last = value % 10;
+    if (lastTwo >= 11 && lastTwo <= 14) return many;
+    if (last === 1) return one;
+    if (last >= 2 && last <= 4) return few;
+    return many;
+  }
+
+  function modelCountLabel(count) {
+    return `${count} ${pluralizeRu(count, 'модель', 'модели', 'моделей')}`;
+  }
+
   function debounce(fn, delay) {
     let timer = null;
     return (...args) => {
@@ -264,7 +278,7 @@
       state.connError = '';
       renderModelSelects();
       updateConnectionPill();
-      if (notify) toast(`Найдено моделей: ${state.models.length}`, 'success', 2200);
+      if (notify) toast(`Найдено: ${modelCountLabel(state.models.length)}`, 'success', 2200);
     } catch (error) {
       state.models = [];
       state.loaded = new Set();
@@ -280,7 +294,7 @@
     const pill = $('connPill');
     const ok = state.connected;
     pill.className = `pill ${ok ? 'is-ok' : 'is-err'}`;
-    $('connText').textContent = ok ? `${state.models.length} моделей` : 'Ollama недоступна';
+    $('connText').textContent = ok ? modelCountLabel(state.models.length) : 'Ollama недоступна';
     pill.title = ok
       ? `Подключено: ${state.config ? state.config.ollama_url : ''}`
       : state.connError || 'Нет подключения к Ollama';
@@ -540,7 +554,7 @@
         toast(
           errors
             ? `Готово: ${total} успешно, ${errors} с ошибками.`
-            : `Обработка завершена: ${total} файл(ов).`,
+            : `Обработка завершена: ${total} ${pluralizeRu(total, 'файл', 'файла', 'файлов')}.`,
           errors ? 'warn' : 'success',
         );
       }
