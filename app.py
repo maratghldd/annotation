@@ -1,4 +1,4 @@
-"""Веб-приложение «Аннотатор документов».
+﻿"""Веб-приложение «Аннотирование документов».
 
 Только локальная Ollama. Задачи выполняются в одном фоновом потоке,
 интерфейс опрашивает статус и получает новые строки журнала.
@@ -250,6 +250,17 @@ def _ensure_models_available(models: ModelSet) -> None:
         )
 
 
+def _ensure_task_slot() -> None:
+    if len(store.active_tasks()) >= settings.max_active_tasks:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Слишком много задач в очереди (максимум {settings.max_active_tasks}). "
+                "Дождитесь завершения текущих."
+            ),
+        )
+
+
 def _resolve_folder(raw_path: str, label: str) -> Path:
     path = Path(raw_path).expanduser()
     try:
@@ -423,6 +434,7 @@ def create_folder_task(payload: FolderTaskPayload):
     options = _options(payload)
     source, output = _validate_folder_paths(payload)
     _ensure_models_available(models)
+    _ensure_task_slot()
 
     try:
         output.mkdir(parents=True, exist_ok=True)
@@ -490,6 +502,7 @@ async def create_file_task(
         )
 
     _ensure_models_available(models)
+    _ensure_task_slot()
 
     task_id = uuid.uuid4().hex
     task_dir = settings.uploads_dir / task_id
@@ -629,16 +642,26 @@ def ask_result_chat(task_id: str, result_id: str, payload: ChatPayload):
     _ensure_models_available(models)
     path = _result_path(task, result)
 
+    history = store.get_chat(task_id, result_id)
+    last_user = next(
+        (
+            message.get("content", "")
+            for message in reversed(history)
+            if message.get("role") == "user"
+        ),
+        "",
+    )
+    retrieval_query = f"{question} {last_user}".strip()
+
     context = ""
     try:
         text = _processor(NullReporter()).extract_text(path)
         context = build_chat_context(
-            text, question, budget_chars=settings.chat_context_chars
+            text, retrieval_query, budget_chars=settings.chat_context_chars
         )
     except (PipelineError, OSError) as error:
         logger.warning("Не удалось прочитать документ для чата: %s", error)
 
-    history = store.get_chat(task_id, result_id)
     history_text = (
         format_chat_history(history, settings.chat_history_messages) or "—"
     )
@@ -773,6 +796,7 @@ def _processor(reporter: NullReporter) -> DocumentProcessor:
         max_pdf_pages=settings.max_pdf_pages,
         ocr_lang=settings.ocr_lang,
         ocr_dpi=settings.ocr_dpi,
+        max_files=settings.max_files_per_task,
     )
 
 

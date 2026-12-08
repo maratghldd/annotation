@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import io
+import math
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
-from typing import Callable, Iterator, List, Optional, Union
+from typing import Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 from docx import Document
 from docx.document import Document as DocxDocument
@@ -17,7 +19,7 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 from lxml import etree
 
-from .errors import PipelineError
+from .errors import Cancelled, PipelineError
 from .text import normalize_text
 
 SUPPORTED_EXTENSIONS = (".docx", ".doc", ".pdf")
@@ -52,6 +54,12 @@ _IMAGE_MAGIC = (
 
 _MIN_OCR_IMAGE_SIDE = 250
 _MIN_OCR_IMAGE_AREA = 120_000
+_MAX_OCR_IMAGE_PIXELS = 40_000_000
+
+# Кеш извлечённого текста: чат не должен повторно запускать OCR на каждый вопрос.
+_TEXT_CACHE: Dict[Tuple[str, float, int, str], Tuple[str, bool]] = {}
+_TEXT_CACHE_LOCK = threading.Lock()
+_MAX_TEXT_CACHE = 32
 
 
 def find_libreoffice() -> Optional[str]:
@@ -109,11 +117,13 @@ class DocumentProcessor:
         max_pdf_pages: int = 50,
         ocr_lang: str = "rus+eng",
         ocr_dpi: int = 200,
+        max_files: int = 5000,
     ) -> None:
         self._log = log or (lambda message: None)
         self.max_pdf_pages = max_pdf_pages
         self.ocr_lang = ocr_lang
         self.ocr_dpi = ocr_dpi
+        self.max_files = max_files
         self.libreoffice_path = find_libreoffice()
         self.tesseract_path = find_tesseract()
         self.ocr_used = False
@@ -122,10 +132,16 @@ class DocumentProcessor:
     # ------------------------------------------------------------ Поиск файлов
 
     @staticmethod
-    def find_files(root: Path) -> List[Path]:
+    def find_files(
+        root: Path,
+        limit: Optional[int] = None,
+        cancel: Optional[Callable[[], bool]] = None,
+    ) -> List[Path]:
         """Все поддерживаемые документы в папке, включая вложенные."""
         files: List[Path] = []
-        for path in root.rglob("*"):
+        for index, path in enumerate(root.rglob("*")):
+            if cancel is not None and index % 100 == 0 and cancel():
+                raise Cancelled()
             if not path.is_file():
                 continue
             if any(part.startswith(".") for part in path.relative_to(root).parts):
@@ -135,6 +151,8 @@ class DocumentProcessor:
             if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
                 continue
             files.append(path)
+            if limit and len(files) >= limit:
+                break
         files.sort(key=lambda item: str(item.relative_to(root)).casefold())
         return files
 
@@ -176,8 +194,15 @@ class DocumentProcessor:
 
         try:
             image = Image.open(source)
+            if image.width * image.height > _MAX_OCR_IMAGE_PIXELS:
+                raise PipelineError(
+                    "Изображение слишком большое для OCR "
+                    f"({image.width}×{image.height}). Уменьшите его до 40 мегапикселей."
+                )
             image.load()
             image = image.convert("RGB")
+        except PipelineError:
+            raise
         except Exception as error:
             raise PipelineError(f"Не удалось открыть изображение: {error}") from error
 
@@ -201,6 +226,8 @@ class DocumentProcessor:
                 "Установите LibreOffice или сохраните документ как .docx."
             )
         # Отдельный профиль LibreOffice: не конфликтует с уже открытым офисом.
+        if destination.exists():
+            destination.unlink()
         profile_dir = Path(tempfile.mkdtemp(prefix="annotator-lo-"))
         try:
             completed = subprocess.run(
@@ -229,6 +256,12 @@ class DocumentProcessor:
             detail = (completed.stderr or b"").decode("utf-8", "replace").strip()
             raise PipelineError(
                 "LibreOffice не смог преобразовать .doc в .docx."
+                + (f" Ответ: {detail[:200]}" if detail else "")
+            )
+        if completed.returncode != 0:
+            detail = (completed.stderr or b"").decode("utf-8", "replace").strip()
+            raise PipelineError(
+                f"LibreOffice завершился с кодом {completed.returncode}."
                 + (f" Ответ: {detail[:200]}" if detail else "")
             )
         return destination
@@ -295,7 +328,13 @@ class DocumentProcessor:
             return ""
 
         try:
-            pixmap = page.get_pixmap(dpi=self.ocr_dpi, alpha=False)
+            dpi = self.ocr_dpi
+            estimated = (
+                page.rect.width * dpi / 72.0
+            ) * (page.rect.height * dpi / 72.0)
+            if estimated > _MAX_OCR_IMAGE_PIXELS:
+                dpi = max(100, int(dpi * math.sqrt(_MAX_OCR_IMAGE_PIXELS / estimated)))
+            pixmap = page.get_pixmap(dpi=dpi, alpha=False)
             image = Image.frombytes(
                 "RGB", (pixmap.width, pixmap.height), pixmap.samples
             )
@@ -346,10 +385,14 @@ class DocumentProcessor:
                 image = image.copy()
                 image.thumbnail((4000, 4000))
             try:
-                text = pytesseract.image_to_string(image, lang=self.ocr_lang)
+                text = pytesseract.image_to_string(
+                    image, lang=self.ocr_lang, timeout=120
+                )
             except pytesseract.TesseractError:
                 # Например, не установлен языковой пакет rus.
-                text = pytesseract.image_to_string(image, lang="eng")
+                text = pytesseract.image_to_string(
+                    image, lang="eng", timeout=120
+                )
         except Exception as error:  # noqa: BLE001
             self._log(f"OCR ({label}): не удался ({error}).")
             return ""
@@ -386,14 +429,16 @@ class DocumentProcessor:
                     continue
                 try:
                     image = Image.open(io.BytesIO(data))
+                    width, height = image.size
+                    if (
+                        min(width, height) < _MIN_OCR_IMAGE_SIDE
+                        or width * height < _MIN_OCR_IMAGE_AREA
+                        or width * height > _MAX_OCR_IMAGE_PIXELS
+                    ):
+                        continue
                     image.load()
                     image = image.convert("RGB")
                 except Exception:
-                    continue
-                if (
-                    min(image.size) < _MIN_OCR_IMAGE_SIDE
-                    or image.width * image.height < _MIN_OCR_IMAGE_AREA
-                ):
                     continue
                 text = self._ocr_image(image, name.rsplit("/", 1)[-1])
                 if text and text not in texts:
@@ -406,6 +451,38 @@ class DocumentProcessor:
     # ------------------------------------------------------------ Чтение
 
     def extract_text(self, docx_path: Path) -> str:
+        """Извлекает текст с кешированием: OCR не повторяется для чата."""
+        cache_key = None
+        try:
+            stat = docx_path.stat()
+            cache_key = (
+                str(docx_path.resolve()),
+                stat.st_mtime,
+                stat.st_size,
+                self.ocr_lang,
+            )
+        except OSError:
+            pass
+
+        if cache_key is not None:
+            with _TEXT_CACHE_LOCK:
+                cached = _TEXT_CACHE.get(cache_key)
+            if cached is not None:
+                text, used_ocr = cached
+                self.ocr_used = self.ocr_used or used_ocr
+                return text
+
+        text = self._extract_text_uncached(docx_path)
+
+        if cache_key is not None:
+            with _TEXT_CACHE_LOCK:
+                _TEXT_CACHE[cache_key] = (text, self.ocr_used)
+                while len(_TEXT_CACHE) > _MAX_TEXT_CACHE:
+                    _TEXT_CACHE.pop(next(iter(_TEXT_CACHE)))
+
+        return text
+
+    def _extract_text_uncached(self, docx_path: Path) -> str:
         """Извлекает текст с учётом таблиц (ячейки через « | »)."""
         try:
             document = Document(str(docx_path))

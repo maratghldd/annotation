@@ -46,12 +46,17 @@ def run_folder_job(
         max_pdf_pages=settings.max_pdf_pages,
         ocr_lang=settings.ocr_lang,
         ocr_dpi=settings.ocr_dpi,
+        max_files=settings.max_files_per_task,
     )
     source = Path(task.source)
 
     reporter.log(f"Поиск документов в {source}")
     try:
-        files = processor.find_files(source)
+        files = processor.find_files(
+            source,
+            limit=settings.max_files_per_task,
+            cancel=lambda: store.is_cancelled(task_id),
+        )
     except OSError as error:
         raise PipelineError(f"Не удалось прочитать папку: {error}") from error
 
@@ -59,6 +64,12 @@ def run_folder_job(
     if not files:
         reporter.log("В папке нет файлов .docx, .doc или .pdf.")
         return
+
+    if len(files) >= settings.max_files_per_task:
+        reporter.log(
+            f"Достигнут лимит {settings.max_files_per_task} файлов, "
+            "остальные документы пропущены."
+        )
 
     reporter.log(f"Найдено файлов: {len(files)}")
     documents: List[Tuple[Path, Path]] = []
@@ -91,6 +102,7 @@ def run_file_job(
         max_pdf_pages=settings.max_pdf_pages,
         ocr_lang=settings.ocr_lang,
         ocr_dpi=settings.ocr_dpi,
+        max_files=settings.max_files_per_task,
     )
     _execute(
         store,

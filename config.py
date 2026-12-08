@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 APP_NAME = "Аннотирование документов"
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.1.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = BASE_DIR / "data"
@@ -96,6 +96,9 @@ class Settings:
     chat_history_messages: int
     chat_reply_tokens: int
 
+    max_files_per_task: int
+    max_active_tasks: int
+
     host: str
     port: int
     log_level: str
@@ -159,6 +162,8 @@ def load_settings() -> Settings:
         chat_context_chars=_env_int("CHAT_CONTEXT_CHARS", 12000, 2000, 30000),
         chat_history_messages=_env_int("CHAT_HISTORY_MESSAGES", 10, 0, 40),
         chat_reply_tokens=_env_int("CHAT_REPLY_TOKENS", 600, 100, 2000),
+        max_files_per_task=_env_int("MAX_FILES_PER_TASK", 5000, 1, 50000),
+        max_active_tasks=_env_int("MAX_ACTIVE_TASKS", 20, 1, 200),
         host=_env_str("HOST", "127.0.0.1"),
         port=_env_int("PORT", 8000, 1, 65535),
         log_level=_env_str("LOG_LEVEL", "INFO").upper(),

@@ -274,6 +274,18 @@ def test_folder_validation(client, tmp_path):
     assert client.post("/api/tasks/folder", json=empty_model).status_code == 422
 
 
+def test_folder_task_limit(client, tmp_path, monkeypatch):
+    source = tmp_path / "src"
+    write_docx(source / "doc.docx")
+    monkeypatch.setattr(
+        app_module.store, "active_tasks", lambda: [object()] * app_module.settings.max_active_tasks
+    )
+    response = client.post(
+        "/api/tasks/folder", json=base_payload(source, tmp_path / "out")
+    )
+    assert response.status_code == 429
+
+
 def test_file_upload_validation(client):
     response = client.post(
         "/api/tasks/file",

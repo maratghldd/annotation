@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from docx import Document
 
-from core.errors import PipelineError
+from core.errors import Cancelled, PipelineError
 from core.processing import SUPPORTED_EXTENSIONS, DocumentProcessor, find_tesseract
 
 TESSERACT_AVAILABLE = find_tesseract() is not None
@@ -39,6 +39,19 @@ def test_find_files_recursive_and_filtered(tmp_path):
     files = DocumentProcessor.find_files(tmp_path)
     names = [path.name for path in files]
     assert names == ["a.docx", "b.docx"]
+
+
+def test_find_files_limit(tmp_path):
+    for index in range(3):
+        make_docx(tmp_path / f"doc{index}.docx", ["Текст"])
+    files = DocumentProcessor.find_files(tmp_path, limit=2)
+    assert len(files) == 2
+
+
+def test_find_files_cancel(tmp_path):
+    make_docx(tmp_path / "doc.docx", ["Текст"])
+    with pytest.raises(Cancelled):
+        DocumentProcessor.find_files(tmp_path, cancel=lambda: True)
 
 
 def test_prepare_mirrors_folder_structure(tmp_path):
@@ -126,6 +139,23 @@ def test_docx_text_from_header_when_body_is_empty(tmp_path):
 
     processor = DocumentProcessor()
     assert "Шапка документа" in processor.extract_text(path)
+
+
+def test_extract_text_is_cached(tmp_path, monkeypatch):
+    path = make_docx(tmp_path / "cached.docx", ["Текст для кеша."])
+    processor = DocumentProcessor()
+    calls = []
+    original = processor._extract_text_uncached
+
+    def counted(docx_path):
+        calls.append(docx_path)
+        return original(docx_path)
+
+    monkeypatch.setattr(processor, "_extract_text_uncached", counted)
+
+    assert "Текст для кеша" in processor.extract_text(path)
+    assert "Текст для кеша" in processor.extract_text(path)
+    assert len(calls) == 1
 
 
 def test_doc_without_libreoffice_raises(tmp_path):
