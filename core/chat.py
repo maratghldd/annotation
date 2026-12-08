@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import List
 
-from .text import clamp_text, normalize_text, split_chunks
+from .text import clamp_text, normalize_text, split_chunks, strip_cjk
 
 _WORD_RE = re.compile(r"[А-Яа-яЁёA-Za-z]{3,}")
 _CHUNK_CHARS = 2000
@@ -81,6 +81,6 @@ def format_chat_history(messages: List[dict], limit: int = 10) -> str:
 
 def clean_chat_reply(text: str) -> str:
     """Убирает служебные подписи вида «Ответ:» в начале ответа."""
-    reply = (text or "").strip()
+    reply = strip_cjk((text or "").strip())
     reply = re.sub(r"^(ответ|ассистент)\s*:\s*", "", reply, flags=re.IGNORECASE)
     return reply.strip()

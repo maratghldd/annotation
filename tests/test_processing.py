@@ -1,11 +1,16 @@
 """Тесты подготовки документов."""
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from docx import Document
 
 from core.errors import PipelineError
-from core.processing import SUPPORTED_EXTENSIONS, DocumentProcessor
+from core.processing import SUPPORTED_EXTENSIONS, DocumentProcessor, find_tesseract
+
+TESSERACT_AVAILABLE = find_tesseract() is not None
+CYRILLIC_FONT = Path(r"C:\Windows\Fonts\arial.ttf")
 
 
 def make_docx(path, paragraphs, table=None):
@@ -155,6 +160,72 @@ def test_doc_conversion_uses_isolated_profile(tmp_path, monkeypatch):
 
     assert prepared == expected
     assert any(str(arg).startswith("-env:UserInstallation=file:") for arg in calls["args"])
+
+
+def _make_scan_image(path: Path) -> Path:
+    pytest.importorskip("pytesseract")
+    from PIL import Image, ImageDraw, ImageFont
+
+    if not CYRILLIC_FONT.exists():
+        pytest.skip("нет шрифта с кириллицей")
+    font = ImageFont.truetype(str(CYRILLIC_FONT), 44)
+    image = Image.new("RGB", (1400, 320), "white")
+    draw = ImageDraw.Draw(image)
+    draw.text((50, 40), "Договор поставки оборудования", font=font, fill="black")
+    draw.text((50, 120), "Срок поставки 30 дней, сумма 1000000 рублей", font=font, fill="black")
+    draw.text((50, 200), "Гарантия 24 месяца", font=font, fill="black")
+    image.save(path)
+    return path
+
+
+@pytest.mark.skipif(not TESSERACT_AVAILABLE, reason="Tesseract не установлен")
+def test_ocr_docx_with_image_only(tmp_path):
+    image_path = _make_scan_image(tmp_path / "scan.png")
+    docx_path = tmp_path / "scan.docx"
+    document = Document()
+    document.add_picture(str(image_path))
+    document.save(str(docx_path))
+
+    processor = DocumentProcessor()
+    prepared = processor.prepare(docx_path, tmp_path / "out", docx_path.name)
+    text = processor.extract_text(prepared)
+
+    assert "Договор" in text
+    assert processor.ocr_used is True
+
+
+@pytest.mark.skipif(not TESSERACT_AVAILABLE, reason="Tesseract не установлен")
+def test_ocr_scanned_pdf(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    image_path = _make_scan_image(tmp_path / "scan.png")
+    pdf_path = tmp_path / "scan.pdf"
+    pdf = fitz.open()
+    page = pdf.new_page(width=1400, height=320)
+    page.insert_image(fitz.Rect(0, 0, 1400, 320), filename=str(image_path))
+    pdf.save(str(pdf_path))
+    pdf.close()
+
+    processor = DocumentProcessor()
+    prepared = processor.prepare(pdf_path, tmp_path / "out", pdf_path.name)
+    text = processor.extract_text(prepared)
+
+    assert "Договор" in text
+    assert processor.ocr_used is True
+
+
+@pytest.mark.skipif(not TESSERACT_AVAILABLE, reason="Tesseract не установлен")
+def test_image_disguised_as_docx(tmp_path):
+    image_path = _make_scan_image(tmp_path / "scan.png")
+    fake_docx = tmp_path / "fake.docx"
+    shutil.copy2(image_path, fake_docx)
+
+    processor = DocumentProcessor()
+    prepared = processor.prepare(fake_docx, tmp_path / "out", fake_docx.name)
+    text = processor.extract_text(prepared)
+
+    assert prepared.suffix == ".docx"
+    assert "Договор" in text
+    assert processor.ocr_used is True
 
 
 def test_supported_extensions_are_expected():

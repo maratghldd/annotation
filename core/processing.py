@@ -1,6 +1,8 @@
 """Чтение и подготовка документов: .docx, .doc, .pdf."""
 from __future__ import annotations
 
+import io
+import os
 import shutil
 import subprocess
 import tempfile
@@ -30,6 +32,27 @@ _LIBREOFFICE_CANDIDATES = (
     "/usr/lib/libreoffice/program/soffice",
 )
 
+_TESSERACT_CANDIDATES = (
+    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+    r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+    "/usr/bin/tesseract",
+    "/usr/local/bin/tesseract",
+    "/opt/homebrew/bin/tesseract",
+)
+
+_IMAGE_MAGIC = (
+    b"\xff\xd8\xff",  # JPEG
+    b"\x89PNG\r\n\x1a\n",  # PNG
+    b"GIF87a",
+    b"GIF89a",
+    b"BM",  # BMP
+    b"II*\x00",  # TIFF little-endian
+    b"MM\x00*",  # TIFF big-endian
+)
+
+_MIN_OCR_IMAGE_SIDE = 250
+_MIN_OCR_IMAGE_AREA = 120_000
+
 
 def find_libreoffice() -> Optional[str]:
     """Ищет исполняемый файл LibreOffice."""
@@ -38,6 +61,35 @@ def find_libreoffice() -> Optional[str]:
             return candidate
     found = shutil.which("soffice") or shutil.which("libreoffice")
     return found
+
+
+def find_tesseract() -> Optional[str]:
+    """Ищет исполняемый файл Tesseract."""
+    configured = os.environ.get("TESSERACT_CMD")
+    if configured and Path(configured).exists():
+        return configured
+    for candidate in _TESSERACT_CANDIDATES:
+        if Path(candidate).exists():
+            return candidate
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        for folder in ("Tesseract-OCR", r"Programs\Tesseract-OCR"):
+            candidate = Path(local_appdata) / folder / "tesseract.exe"
+            if candidate.exists():
+                return str(candidate)
+    return shutil.which("tesseract")
+
+
+def _looks_like_image(path: Path) -> bool:
+    """Определяет изображение по сигнатуре, независимо от расширения."""
+    try:
+        with open(path, "rb") as handle:
+            header = handle.read(16)
+    except OSError:
+        return False
+    if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
+        return True
+    return any(header.startswith(magic) for magic in _IMAGE_MAGIC)
 
 
 def _iter_blocks(document: DocxDocument) -> Iterator[Union[Paragraph, Table]]:
@@ -63,6 +115,9 @@ class DocumentProcessor:
         self.ocr_lang = ocr_lang
         self.ocr_dpi = ocr_dpi
         self.libreoffice_path = find_libreoffice()
+        self.tesseract_path = find_tesseract()
+        self.ocr_used = False
+        self._ocr_warning_logged = False
 
     # ------------------------------------------------------------ Поиск файлов
 
@@ -87,6 +142,7 @@ class DocumentProcessor:
 
     def prepare(self, source: Path, target_root: Path, relative: Path) -> Path:
         """Копирует/конвертирует документ в target_root, сохраняя структуру папок."""
+        self.ocr_used = False
         relative = Path(relative)
         destination_dir = target_root / relative.parent
         destination_dir.mkdir(parents=True, exist_ok=True)
@@ -94,6 +150,9 @@ class DocumentProcessor:
 
         if source.resolve() == destination.resolve():
             return source
+
+        if _looks_like_image(source):
+            return self._convert_image(source, destination)
 
         suffix = source.suffix.lower()
         if suffix == ".docx":
@@ -104,6 +163,36 @@ class DocumentProcessor:
         if suffix == ".pdf":
             return self._convert_pdf(source, destination)
         raise PipelineError(f"Формат {suffix or 'без расширения'} не поддерживается.")
+
+    def _convert_image(self, source: Path, destination: Path) -> Path:
+        """Файл с расширением документа, но внутри изображение: распознаём OCR."""
+        try:
+            from PIL import Image
+        except ImportError as error:  # pragma: no cover
+            raise PipelineError(
+                "Для OCR изображений установите Pillow и pytesseract: "
+                "pip install -r requirements-ocr.txt"
+            ) from error
+
+        try:
+            image = Image.open(source)
+            image.load()
+            image = image.convert("RGB")
+        except Exception as error:
+            raise PipelineError(f"Не удалось открыть изображение: {error}") from error
+
+        text = self._ocr_image(image, source.name)
+        if not text:
+            raise PipelineError(
+                "Файл является изображением, но текст на нём распознать не удалось. "
+                "Проверьте, установлен ли Tesseract с русским языком."
+            )
+
+        self._log("Файл распознан как изображение, текст получен через OCR.")
+        document = Document()
+        document.add_paragraph(text)
+        document.save(str(destination))
+        return destination
 
     def _convert_doc(self, source: Path, destination: Path) -> Path:
         if not self.libreoffice_path:
@@ -168,9 +257,12 @@ class DocumentProcessor:
                 page = pdf[index]
                 # sort=True даёт более предсказуемый порядок блоков, чем поток PDF.
                 text = page.get_text("text", sort=True).strip()
-                if not text:
-                    text = self._ocr_page(page, index + 1)
-                    if text:
+                # Если текстовый слой почти пустой (скан с номерами страниц),
+                # пробуем OCR и берём вариант, где текста больше.
+                if len(text) < 80:
+                    ocr_text = self._ocr_page(page, index + 1)
+                    if ocr_text and len(ocr_text) > len(text):
+                        text = ocr_text
                         ocr_pages.append(index + 1)
                 if text:
                     page_texts.append(text)
@@ -195,15 +287,11 @@ class DocumentProcessor:
         return destination
 
     def _ocr_page(self, page, number: int) -> str:
-        """Пробует распознать страницу PDF, если нет текстового слоя."""
+        """Распознаёт страницу PDF, если текстового слоя нет или он пустой."""
         try:
-            import pytesseract
             from PIL import Image
         except ImportError:
-            self._log(
-                f"Страница {number}: текста нет, OCR недоступен "
-                "(pytesseract/Pillow не установлены)."
-            )
+            self._warn_ocr_unavailable()
             return ""
 
         try:
@@ -211,20 +299,113 @@ class DocumentProcessor:
             image = Image.frombytes(
                 "RGB", (pixmap.width, pixmap.height), pixmap.samples
             )
+            return self._ocr_image(image, f"стр. {number}")
+        except Exception as error:  # noqa: BLE001 - OCR не должен ронять документ
+            self._log(f"Страница {number}: OCR не удался ({error}).")
+            return ""
+
+    def _configure_ocr(self) -> bool:
+        """Настраивает pytesseract и путь к языковым данным."""
+        try:
+            import pytesseract
+        except ImportError:
+            self._warn_ocr_unavailable()
+            return False
+
+        if self.tesseract_path:
+            pytesseract.pytesseract.tesseract_cmd = self.tesseract_path
+
+        # На Windows языковые пакеты часто лежат в пользовательской папке.
+        if not os.environ.get("TESSDATA_PREFIX"):
+            local_appdata = os.environ.get("LOCALAPPDATA")
+            if local_appdata:
+                user_tessdata = Path(local_appdata) / "Tesseract-OCR" / "tessdata"
+                if (user_tessdata / "rus.traineddata").exists():
+                    os.environ["TESSDATA_PREFIX"] = str(user_tessdata)
+
+        return True
+
+    def _warn_ocr_unavailable(self) -> None:
+        if self._ocr_warning_logged:
+            return
+        self._ocr_warning_logged = True
+        self._log(
+            "OCR недоступен: установите Tesseract и pytesseract "
+            "(pip install -r requirements-ocr.txt)."
+        )
+
+    def _ocr_image(self, image, label: str) -> str:
+        """Распознаёт PIL-изображение. Возвращает пустую строку при неудаче."""
+        if not self._configure_ocr():
+            return ""
+
+        import pytesseract
+
+        try:
+            if max(image.size) > 4000:
+                image = image.copy()
+                image.thumbnail((4000, 4000))
             try:
                 text = pytesseract.image_to_string(image, lang=self.ocr_lang)
             except pytesseract.TesseractError:
                 # Например, не установлен языковой пакет rus.
                 text = pytesseract.image_to_string(image, lang="eng")
-            return text.strip()
-        except Exception as error:  # noqa: BLE001 - OCR не должен ронять документ
-            self._log(f"Страница {number}: OCR не удался ({error}).")
+        except Exception as error:  # noqa: BLE001
+            self._log(f"OCR ({label}): не удался ({error}).")
             return ""
+
+        text = text.strip()
+        if text:
+            self.ocr_used = True
+        return text
+
+    def _ocr_docx_images(self, docx_path: Path) -> str:
+        """OCR встроенных изображений .docx (сканы, вставленные как картинки)."""
+        try:
+            from PIL import Image
+        except ImportError:
+            self._warn_ocr_unavailable()
+            return ""
+
+        try:
+            archive = zipfile.ZipFile(docx_path)
+        except (OSError, zipfile.BadZipFile):
+            return ""
+
+        texts: List[str] = []
+        try:
+            media = sorted(
+                name for name in archive.namelist() if name.startswith("word/media/")
+            )
+            for name in media:
+                try:
+                    data = archive.read(name)
+                except (KeyError, OSError):
+                    continue
+                if len(data) < 8000:
+                    continue
+                try:
+                    image = Image.open(io.BytesIO(data))
+                    image.load()
+                    image = image.convert("RGB")
+                except Exception:
+                    continue
+                if (
+                    min(image.size) < _MIN_OCR_IMAGE_SIDE
+                    or image.width * image.height < _MIN_OCR_IMAGE_AREA
+                ):
+                    continue
+                text = self._ocr_image(image, name.rsplit("/", 1)[-1])
+                if text and text not in texts:
+                    texts.append(text)
+        finally:
+            archive.close()
+
+        return normalize_text("\n\n".join(texts))
 
     # ------------------------------------------------------------ Чтение
 
-    @staticmethod
-    def extract_text(docx_path: Path) -> str:
+    def extract_text(self, docx_path: Path) -> str:
         """Извлекает текст с учётом таблиц (ячейки через « | »)."""
         try:
             document = Document(str(docx_path))
@@ -253,11 +434,20 @@ class DocumentProcessor:
                 if cells:
                     blocks.append(" | ".join(cells))
 
-        if not blocks:
-            # Текст может быть только в надписях, колонтитулах или сносках.
-            return DocumentProcessor._extract_raw_text(docx_path)
+        text = normalize_text("\n\n".join(blocks))
 
-        return normalize_text("\n\n".join(blocks))
+        # Мало текста — вероятно, документ состоит из сканов-картинок.
+        if len(text) < 200:
+            ocr_text = self._ocr_docx_images(docx_path)
+            if ocr_text:
+                self._log("Текст распознан OCR из изображений внутри .docx.")
+                text = normalize_text("\n\n".join(part for part in (text, ocr_text) if part))
+
+        if not text:
+            # Текст может быть только в надписях, колонтитулах или сносках.
+            text = self._extract_raw_text(docx_path)
+
+        return text
 
     @staticmethod
     def _extract_raw_text(docx_path: Path) -> str:

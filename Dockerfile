@@ -1,4 +1,4 @@
-# Аннотатор документов — образ для локального запуска
+# Аннотирование документов — образ для локального запуска
 # Ollama должна работать на хосте: http://host.docker.internal:11434
 FROM python:3.11-slim
 
@@ -9,17 +9,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOST=0.0.0.0 \
     PORT=8000
 
-# LibreOffice нужен только для .doc; без него .docx и .pdf работают.
+# LibreOffice — для .doc; Tesseract — для сканов и изображений.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libreoffice-writer \
+        tesseract-ocr \
+        tesseract-ocr-rus \
         fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-ocr.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-ocr.txt
 
 COPY app.py config.py run.py ./
 COPY core ./core

@@ -1,4 +1,4 @@
-﻿# Развёртывание на компьютере без интернета
+# Развёртывание на компьютере без интернета
 
 Приложение полностью локальное: нужны Python (или Docker), Ollama с моделями
 и, для `.doc`, LibreOffice. Ниже два способа — выбирайте один.
@@ -65,7 +65,7 @@
    Браузер откроется на <http://127.0.0.1:8000>. Если Ollama не отвечает,
    запустите её командой `ollama serve`.
 
-### Если нужны сканы PDF (OCR)
+### Если нужны сканы и изображения (OCR)
 
 1. Установите Tesseract с русским языком:
    - Windows: <https://github.com/UB-Mannheim/tesseract/wiki> (при установке
@@ -77,7 +77,22 @@
    python -m pip install -r requirements-ocr.txt
    ```
 
-3. При необходимости задайте языки: `set OCR_LANG=rus+eng`.
+3. Проверьте языки:
+
+   ```bat
+   tesseract --list-langs
+   ```
+
+   Если `rus` нет, скачайте `rus.traineddata`
+   (https://github.com/tesseract-ocr/tessdata_fast) и положите в папку
+   `Tesseract-OCR\tessdata`. Если прав на `Program Files` нет, создайте
+   `%LOCALAPPDATA%\Tesseract-OCR\tessdata`, скопируйте туда `eng` и `osd`,
+   добавьте `rus` и задайте `TESSDATA_PREFIX` на эту папку.
+
+4. Если Tesseract установлен в нестандартное место, задайте
+   `TESSERACT_CMD` с полным путём к `tesseract.exe`.
+
+5. При необходимости задайте языки: `set OCR_LANG=rus+eng`.
    Без Tesseract приложение продолжит работать, но сканы будут пропускаться
    с сообщением об OCR.
 
@@ -85,7 +100,8 @@
 
 ## Способ 2. Docker
 
-Docker-образ уже содержит Python и LibreOffice. Ollama и модели остаются
+Docker-образ уже содержит Python, LibreOffice и Tesseract (с русским языком).
+Ollama и модели остаются
 на хосте.
 
 ### На компьютере с интернетом

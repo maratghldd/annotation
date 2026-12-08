@@ -67,3 +67,9 @@ def test_clean_annotation_removes_end_marker():
 
 def test_clean_annotation_rejects_placeholder():
     assert clean_annotation("[Финальный пересказ без изменений]") == ""
+
+
+def test_clean_annotation_strips_cjk_drift():
+    result = clean_annotation("Договор поставки оборудования. 这份文档是合同")
+    assert "Договор поставки" in result
+    assert "这份" not in result

@@ -113,7 +113,7 @@ def test_config_and_health(client):
 def test_index_page_renders(client):
     response = client.get("/")
     assert response.status_code == 200
-    assert "Аннотатор" in response.text
+    assert "Аннотирование документов" in response.text
     assert "/static/app.js" in response.text
 
 

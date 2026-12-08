@@ -52,6 +52,7 @@ class AnalysisResult:
     output_path: str = ""
     chars: int = 0
     chunks: int = 0
+    ocr_used: bool = False
     duration_s: float = 0.0
 
     def to_dict(self) -> dict:
@@ -68,6 +69,7 @@ class AnalysisResult:
             "output_path": self.output_path,
             "chars": self.chars,
             "chunks": self.chunks,
+            "ocr_used": self.ocr_used,
             "duration_s": self.duration_s,
         }
 
@@ -107,6 +109,7 @@ class DocumentAnalyzer:
         )
         try:
             reporter.log("Подготовка файла")
+            self.processor.ocr_used = False
             prepared = self.processor.prepare(source, target_root, relative)
             result.file_name = prepared.name
             result.output_path = str(prepared)
@@ -130,6 +133,7 @@ class DocumentAnalyzer:
             result.review_report = review_report
             result.chars = len(text)
             result.chunks = chunks
+            result.ocr_used = self.processor.ocr_used
         except Cancelled:
             raise
         except (PipelineError, OllamaError, OSError) as error:
@@ -157,6 +161,7 @@ class DocumentAnalyzer:
             output_path=str(path),
         )
         try:
+            self.processor.ocr_used = False
             text = self.processor.extract_text(path)
             if not normalize_text(text):
                 raise PipelineError("В документе не найден текст.")
@@ -168,6 +173,7 @@ class DocumentAnalyzer:
             result.review_report = review_report
             result.chars = len(text)
             result.chunks = chunks
+            result.ocr_used = self.processor.ocr_used
         except Cancelled:
             raise
         except (PipelineError, OllamaError, OSError) as error:
@@ -193,6 +199,7 @@ class DocumentAnalyzer:
             output_path=str(path),
         )
         try:
+            self.processor.ocr_used = False
             text = self.processor.extract_text(path)
             if not normalize_text(text):
                 raise PipelineError("В документе не найден текст.")
@@ -219,6 +226,7 @@ class DocumentAnalyzer:
             result.review_report = report
             result.chars = len(text)
             result.chunks = len(working)
+            result.ocr_used = self.processor.ocr_used
         except Cancelled:
             raise
         except (PipelineError, OllamaError, OSError) as error:

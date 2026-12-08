@@ -676,6 +676,7 @@
     const path = item.relative_path || item.original_name || item.file_name || '';
     const meta = [];
     if (item.chars) meta.push(`${formatNumber(item.chars)} симв.`);
+    if (item.ocr_used) meta.push('OCR');
     if (item.chunks > 1) meta.push(`${item.chunks} фрагм.`);
     if (item.duration_s) meta.push(formatDuration(item.duration_s));
 

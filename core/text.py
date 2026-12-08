@@ -17,6 +17,8 @@ _ANNOTATION_PREFIX = re.compile(
     re.IGNORECASE,
 )
 
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+
 _QUOTE_PAIRS = {"«": "»", '"': '"', "“": "”", "„": "“", "'": "'", "`": "`"}
 
 
@@ -142,10 +144,20 @@ def split_chunks(text: str, chunk_chars: int, max_chunks: int = 0) -> Tuple[List
     return chunks, truncated
 
 
+def strip_cjk(text: str) -> str:
+    """Обрезает ответ на первом иероглифе (модель иногда уходит в другой язык)."""
+    match = _CJK_RE.search(text or "")
+    if not match:
+        return text
+    return text[: match.start()].rstrip(" \n\t,.;:—–-")
+
+
 def clean_annotation(text: str) -> str:
     """Убирает типичный «мусор» вокруг сгенерированной аннотации."""
     if not text:
         return ""
+
+    text = strip_cjk(text)
 
     text = text.strip()
     # Снимаем markdown-ограждение, если модель его добавила.
