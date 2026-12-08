@@ -134,7 +134,6 @@ class PromptStore:
                 + "."
             )
 
-        # Проверяем синтаксис и обязательные переменные до записи.
         try:
             template = Template(content, undefined=StrictUndefined)
         except TemplateSyntaxError as error:

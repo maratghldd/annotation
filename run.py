@@ -24,7 +24,7 @@ def _open_browser(url: str) -> None:
     time.sleep(1.4)
     try:
         webbrowser.open(url)
-    except Exception:  # noqa: BLE001 - браузер не критичен
+    except Exception:
         pass
 
 

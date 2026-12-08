@@ -140,7 +140,7 @@ class DocumentAnalyzer:
             result.status = "error"
             result.error = str(error)
             reporter.log(f"Ошибка: {error}")
-        except Exception as error:  # noqa: BLE001 - документ не должен ронять всю папку
+        except Exception as error:
             logger.exception("Неожиданная ошибка при обработке %s", source)
             result.status = "error"
             result.error = f"Непредвиденная ошибка: {error}"

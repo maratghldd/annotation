@@ -391,7 +391,7 @@ class TaskRunner:
                 self._store.log(task_id, "Задача остановлена.")
                 self._store.cleanup_created(task_id)
                 self._store.finish(task_id, STATUS_CANCELLED)
-            except Exception as error:  # noqa: BLE001 - задача не должна убивать поток
+            except Exception as error:
                 logger.exception("Задача %s завершилась ошибкой", task_id)
                 self._store.log(task_id, f"Ошибка: {error}")
                 self._store.finish(task_id, STATUS_FAILED, str(error))

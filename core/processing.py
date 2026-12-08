@@ -339,7 +339,7 @@ class DocumentProcessor:
                 "RGB", (pixmap.width, pixmap.height), pixmap.samples
             )
             return self._ocr_image(image, f"стр. {number}")
-        except Exception as error:  # noqa: BLE001 - OCR не должен ронять документ
+        except Exception as error:
             self._log(f"Страница {number}: OCR не удался ({error}).")
             return ""
 
@@ -393,7 +393,7 @@ class DocumentProcessor:
                 text = pytesseract.image_to_string(
                     image, lang="eng", timeout=120
                 )
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:
             self._log(f"OCR ({label}): не удался ({error}).")
             return ""
 

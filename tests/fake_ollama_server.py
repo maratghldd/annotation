@@ -85,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         if self.path.startswith("/api/tags"):
             self._send_json(
                 {
@@ -100,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send_json({"error": "not found"}, status=404)
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self):
         if not self.path.startswith("/api/generate"):
             self._send_json({"error": "not found"}, status=404)
             return
