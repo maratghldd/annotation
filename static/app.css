@@ -763,6 +763,19 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
   font-size: 11.5px;
 }
 
+.footer-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  margin-left: auto;
+  text-align: right;
+}
+.footer-easter {
+  font-size: 10.5px;
+  opacity: 0.55;
+}
+
 /* --------------------------------------------------------------- Dialog */
 
 .dialog {
