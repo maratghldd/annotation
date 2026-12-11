@@ -1,4 +1,4 @@
-﻿"""Веб-приложение «Аннотирование документов».
+"""Веб-приложение «Аннотирование документов».
 
 Только локальная Ollama. Задачи выполняются в одном фоновом потоке,
 интерфейс опрашивает статус и получает новые строки журнала.
@@ -14,7 +14,7 @@ import shutil
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Literal, Optional, Tuple
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -44,7 +44,14 @@ from core import (
     run_folder_job,
     write_report,
 )
-from core.chat import build_chat_context, clean_chat_reply, format_chat_history
+from core.chat import (
+    build_chat_context,
+    build_overview_context,
+    clean_chat_reply,
+    detect_chat_mode,
+    format_chat_history,
+    is_followup_question,
+)
 from core.processing import DocumentProcessor
 from core.prompts import PROMPT_NAMES
 from core.tasks import Task
@@ -177,6 +184,7 @@ class PromptPayload(BaseModel):
 
 class ChatPayload(ReprocessPayload):
     message: str = Field(..., min_length=1, max_length=2000)
+    mode: Literal["auto", "fast", "deep"] = "auto"
 
     @field_validator("message")
     @classmethod
@@ -653,18 +661,45 @@ def ask_result_chat(task_id: str, result_id: str, payload: ChatPayload):
     )
     retrieval_query = f"{question} {last_user}".strip()
 
+    if payload.mode == "auto":
+        mode = detect_chat_mode(question)
+        if mode == "fast" and last_user and is_followup_question(question):
+            mode = detect_chat_mode(last_user)
+    else:
+        mode = payload.mode
+
     context = ""
     try:
         text = _processor(NullReporter()).extract_text(path)
-        context = build_chat_context(
-            text, retrieval_query, budget_chars=settings.chat_context_chars
-        )
+        if mode == "deep":
+            context = build_overview_context(
+                text, budget_chars=settings.chat_deep_context_chars
+            )
+        else:
+            context = build_chat_context(
+                text, retrieval_query, budget_chars=settings.chat_context_chars
+            )
     except (PipelineError, OSError) as error:
         logger.warning("Не удалось прочитать документ для чата: %s", error)
 
     history_text = (
         format_chat_history(history, settings.chat_history_messages) or "—"
     )
+
+    if mode == "deep":
+        mode_instruction = (
+            "РЕЖИМ: ГЛУБОКИЙ ОБЗОР.\n"
+            "Нужен связный обзор всего документа, а не поиск готового раздела. "
+            "Сделай пересказ, аннотацию или анализ сам: выдели главную мысль, "
+            "ключевые события, контекст и выводы. Не копируй сохранённую "
+            "аннотацию и не ограничивайся списком фактов."
+        )
+    else:
+        mode_instruction = (
+            "РЕЖИМ: БЫСТРЫЙ ОТВЕТ.\n"
+            "Ответь на точечный вопрос точно и коротко. Если нужен факт, "
+            "цифра или цитата — дай их."
+        )
 
     try:
         prompt = prompts.render(
@@ -673,6 +708,7 @@ def ask_result_chat(task_id: str, result_id: str, payload: ChatPayload):
             context=context or "—",
             history=history_text,
             question=question,
+            mode_instruction=mode_instruction,
         )
     except PromptError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -682,8 +718,12 @@ def ask_result_chat(task_id: str, result_id: str, payload: ChatPayload):
         reply = client.generate(
             models.annotate,
             prompt,
-            temperature=0.3,
-            num_predict=settings.chat_reply_tokens,
+            temperature=0.35 if mode == "deep" else 0.3,
+            num_predict=(
+                settings.chat_deep_reply_tokens
+                if mode == "deep"
+                else settings.chat_reply_tokens
+            ),
         )
     except OllamaUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
@@ -696,7 +736,11 @@ def ask_result_chat(task_id: str, result_id: str, payload: ChatPayload):
 
     store.append_chat(task_id, result_id, "user", question)
     store.append_chat(task_id, result_id, "assistant", reply)
-    return {"reply": reply, "messages": store.get_chat(task_id, result_id)}
+    return {
+        "reply": reply,
+        "messages": store.get_chat(task_id, result_id),
+        "mode": mode,
+    }
 
 
 @app.delete("/api/results/{task_id}/{result_id}/chat")

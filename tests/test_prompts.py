@@ -27,6 +27,7 @@ def test_render_chat_prompt(store):
         context="Фрагмент документа",
         history="Пользователь: вопрос",
         question="Что в документе?",
+        mode_instruction="РЕЖИМ: БЫСТРЫЙ ОТВЕТ.",
     )
     assert "Аннотация" in text
     assert "Фрагмент документа" in text

@@ -1,5 +1,12 @@
 """Тесты контекста чата."""
-from core.chat import build_chat_context, clean_chat_reply, format_chat_history
+from core.chat import (
+    build_chat_context,
+    build_overview_context,
+    clean_chat_reply,
+    detect_chat_mode,
+    format_chat_history,
+    is_followup_question,
+)
 
 
 def _text_with_marker(marker: str, filler: str = "обычный текст документа. ") -> str:
@@ -54,3 +61,36 @@ def test_history_formats_roles_and_limit():
 def test_clean_reply_removes_prefix():
     assert clean_chat_reply("Ответ: В документе сказано...") == "В документе сказано..."
     assert clean_chat_reply("  Ассистент:   текст  ") == "текст"
+
+
+def test_detect_chat_mode_for_requests():
+    assert detect_chat_mode("Сделай краткий пересказ документа") == "deep"
+    assert detect_chat_mode("Покажи аннотацию, а не набор фактов") == "deep"
+    assert detect_chat_mode("Покажи текущую аннотацию") == "fast"
+    assert detect_chat_mode("Сколько человек в группировке?") == "fast"
+    assert detect_chat_mode("Где сказано про Starlink?") == "fast"
+    assert is_followup_question("а подробнее?") is True
+    assert is_followup_question("Сколько человек?") is False
+
+
+def test_overview_context_covers_document_edges():
+    text = "\n\n".join(
+        [
+            _text_with_marker("НАЧАЛО документа."),
+            _text_with_marker("Раздел 2."),
+            _text_with_marker("Раздел 3."),
+            _text_with_marker("Раздел 4."),
+            _text_with_marker("Раздел 5."),
+            _text_with_marker("КОНЕЦ документа."),
+        ]
+    )
+    context = build_overview_context(text, budget_chars=4000)
+    assert "равномерно распределённые" in context
+    assert "НАЧАЛО" in context
+    assert "КОНЕЦ" in context
+    assert len(context) <= 5000
+
+
+def test_overview_context_returns_short_document_whole():
+    text = "Короткий документ целиком."
+    assert build_overview_context(text, budget_chars=4000) == text

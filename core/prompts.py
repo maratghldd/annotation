@@ -32,7 +32,7 @@ PROMPT_VARIABLES: Dict[str, Tuple[str, ...]] = {
     "annotate": ("filename", "max_chars", "text"),
     "review": ("original_text", "annotation"),
     "fix": ("original_text", "annotation", "issues", "max_chars"),
-    "chat": ("annotation", "context", "history", "question"),
+    "chat": ("annotation", "context", "history", "question", "mode_instruction"),
 }
 
 # Пояснения для интерфейса: что означает каждая переменная.
@@ -48,6 +48,7 @@ PROMPT_VARIABLE_HINTS: Dict[str, str] = {
     "context": "наиболее релевантные фрагменты документа",
     "history": "предыдущие сообщения диалога",
     "question": "вопрос пользователя",
+    "mode_instruction": "подсказка для выбранного режима: быстрый или глубокий ответ",
 }
 
 _SIMPLE_VARIABLE_RE = re.compile(r"{{\s*([A-Za-z_][A-Za-z0-9_]*)\s*}}")

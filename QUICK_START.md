@@ -21,11 +21,23 @@
 
 ## Офлайн-компьютер
 
-1. На ПК с интернетом запустите `prepare_flash_drive.bat` — он соберёт
-   Docker-образ и подготовит папку `FLASH_DRIVE_READY`.
-2. Скопируйте её на флешку вместе с установщиками Docker Desktop и Ollama.
-3. На офлайн-компьютере установите программы, перенесите модели
-   в `C:\Users\<Имя>\.ollama\models`.
-4. Запустите `run_offline.bat` и откройте <http://localhost:8000>.
+1. На ПК с интернетом скачайте установщики Python, Ollama, LibreOffice
+   и (для сканов) Tesseract, а также зависимости в папку `wheels`:
+
+   ```bat
+   python -m pip download -r requirements.txt -d wheels
+   ```
+
+2. Скачайте модели через `ollama pull` и скопируйте каталог
+   `C:\Users\<Имя>\.ollama\models`.
+3. Перенесите на флешке проект, `wheels`, `models` и установщики.
+4. На офлайн-компьютере установите программы, скопируйте модели
+   в `C:\Users\<Имя>\.ollama\models`, установите зависимости:
+
+   ```bat
+   python -m pip install --no-index --find-links=wheels -r requirements.txt
+   ```
+
+5. Запустите `python run.py` и откройте <http://127.0.0.1:8000>.
 
 Подробно: [DEPLOYMENT.md](DEPLOYMENT.md).

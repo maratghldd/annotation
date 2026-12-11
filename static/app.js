@@ -37,7 +37,7 @@
     prompts: null,
     promptName: 'translate',
     browse: { target: null, path: '', parent: null },
-    chat: { taskId: null, resultId: null, messages: [], busy: false },
+    chat: { taskId: null, resultId: null, messages: [], busy: false, mode: 'auto' },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -879,6 +879,16 @@
 
   // --------------------------------------------------------------- чат
 
+  function setChatMode(mode) {
+    if (!['auto', 'fast', 'deep'].includes(mode)) return;
+    state.chat.mode = mode;
+    $$('[data-chat-mode]').forEach((button) => {
+      const active = button.dataset.chatMode === mode;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+  }
+
   function openChat(id) {
     const item = state.results.find((entry) => entry.id === id);
     if (!item || item.status !== 'success') return;
@@ -893,6 +903,7 @@
     $('chatPanel').hidden = false;
     $('chatOverlay').hidden = false;
     document.body.classList.add('chat-open');
+    setChatMode(state.chat.mode);
     renderChat();
     loadChatHistory();
     setTimeout(() => $('chatInput').focus(), 80);
@@ -929,7 +940,7 @@
     const box = $('chatMessages');
     const messages = state.chat.messages;
     if (!messages.length && !state.chat.busy) {
-      box.innerHTML = '<div class="chat-empty">Спросите о содержании документа — модель ответит с опорой на текст и аннотацию.</div>';
+      box.innerHTML = '<div class="chat-empty">Спросите о содержании документа. Режим «Авто» сам выберет быстрый ответ или глубокий обзор.</div>';
       return;
     }
 
@@ -963,7 +974,7 @@
     try {
       const data = await api(`/api/results/${taskId}/${resultId}/chat`, {
         method: 'POST',
-        json: { message, ...collectModels(), ...collectOptions() },
+        json: { message, mode: state.chat.mode, ...collectModels(), ...collectOptions() },
       });
       if (state.chat.taskId !== taskId || state.chat.resultId !== resultId) return;
       state.chat.messages = data.messages || [
@@ -1005,11 +1016,15 @@
     $('btnChatClose').addEventListener('click', closeChat);
     $('chatOverlay').addEventListener('click', closeChat);
     $('btnChatClear').addEventListener('click', clearChat);
+    $$('[data-chat-mode]').forEach((button) => {
+      button.addEventListener('click', () => setChatMode(button.dataset.chatMode));
+    });
     $('chatForm').addEventListener('submit', (event) => {
       event.preventDefault();
       sendChat($('chatInput').value);
     });
     $('chatInput').addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
         sendChat($('chatInput').value);

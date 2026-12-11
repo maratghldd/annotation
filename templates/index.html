@@ -384,6 +384,14 @@
       </button>
     </div>
   </div>
+  <div class="chat-modebar">
+    <span class="chat-mode-label">Режим</span>
+    <div class="chat-modes" role="group" aria-label="Режим ответа">
+      <button class="chat-mode is-active" type="button" data-chat-mode="auto" aria-pressed="true" title="Авто: тип ответа выбирается по вопросу">Авто</button>
+      <button class="chat-mode" type="button" data-chat-mode="fast" aria-pressed="false" title="Быстро: точечные факты, цифры и цитаты">Быстро</button>
+      <button class="chat-mode" type="button" data-chat-mode="deep" aria-pressed="false" title="Глубоко: пересказ, аннотация и анализ">Глубоко</button>
+    </div>
+  </div>
   <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
   <form id="chatForm" class="chat-form">
     <textarea id="chatInput" class="chat-input" rows="2" placeholder="Спросите по документу…" aria-label="Вопрос по документу"></textarea>

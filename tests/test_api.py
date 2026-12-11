@@ -228,10 +228,15 @@ def test_chat_endpoint(client, tmp_path):
     assert history.status_code == 200
     assert history.json()["messages"] == []
 
-    payload = {**base_payload(source, output), "message": "Что сказано про Starlink?"}
+    payload = {
+        **base_payload(source, output),
+        "message": "Что сказано про Starlink?",
+        "mode": "deep",
+    }
     reply = client.post(f"/api/results/{task_id}/{result['id']}/chat", json=payload)
     assert reply.status_code == 200, reply.text
     assert "Starlink" in reply.json()["reply"] or "поставка" in reply.json()["reply"]
+    assert reply.json()["mode"] == "deep"
     assert len(reply.json()["messages"]) == 2
 
     stored = client.get(f"/api/results/{task_id}/{result['id']}/chat").json()
