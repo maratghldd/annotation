@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from config import Settings
 
@@ -166,22 +167,79 @@ def _execute(
     )
 
     total = len(documents)
-    for index, (path, relative) in enumerate(documents):
-        if store.is_cancelled(task_id):
-            raise Cancelled()
+    prefetched: Dict[int, tuple] = {}
 
-        reporter.log(f"[{index + 1}/{total}] {relative}")
-        file_reporter = FileReporter(reporter, index, total)
-        result = analyzer.analyze(path, output_root, relative, file_reporter)
+    def start_prefetch(index: int) -> None:
+        if index >= total:
+            return
+        path, relative = documents[index]
+        box: dict = {}
 
-        store.add_result(task_id, result.to_dict())
-        store.set_counts(task_id, total, index + 1)
-        reporter.progress((index + 1) / total)
+        def work() -> None:
+            try:
+                prefetch_processor = DocumentProcessor(
+                    log=lambda message: None,
+                    max_pdf_pages=settings.max_pdf_pages,
+                    ocr_lang=settings.ocr_lang,
+                    ocr_dpi=settings.ocr_dpi,
+                    max_files=settings.max_files_per_task,
+                )
+                prepared = prefetch_processor.prepare(path, output_root, relative)
+                store.add_created_file(task_id, str(prepared))
+                text = prefetch_processor.extract_text(prepared)
+                box["prepared"] = prepared
+                box["text"] = text
+                box["ocr_used"] = prefetch_processor.ocr_used
+            except Exception as error:
+                box["error"] = error
 
-        if result.status == "success":
-            reporter.log(f"   Готово за {result.duration_s} с: {_short(result.title)}")
-        else:
-            reporter.log(f"   Пропущено: {result.error}")
+        thread = threading.Thread(
+            target=work, name=f"annotator-prefetch-{index}", daemon=True
+        )
+        thread.start()
+        prefetched[index] = (thread, box)
+
+    try:
+        for index, (path, relative) in enumerate(documents):
+            if store.is_cancelled(task_id):
+                raise Cancelled()
+
+            reporter.log(f"[{index + 1}/{total}] {relative}")
+            file_reporter = FileReporter(reporter, index, total)
+            if index + 1 < total:
+                start_prefetch(index + 1)
+            current = prefetched.pop(index, None)
+            if current is not None:
+                thread, box = current
+                thread.join()
+                if "error" not in box:
+                    result = analyzer.analyze(
+                        path,
+                        output_root,
+                        relative,
+                        file_reporter,
+                        prepared_path=box.get("prepared"),
+                        prepared_text=box.get("text"),
+                        prepared_ocr=bool(box.get("ocr_used")),
+                    )
+                else:
+                    result = analyzer.analyze(
+                        path, output_root, relative, file_reporter
+                    )
+            else:
+                result = analyzer.analyze(path, output_root, relative, file_reporter)
+
+            store.add_result(task_id, result.to_dict())
+            store.set_counts(task_id, total, index + 1)
+            reporter.progress((index + 1) / total)
+
+            if result.status == "success":
+                reporter.log(f"   Готово за {result.duration_s} с: {_short(result.title)}")
+            else:
+                reporter.log(f"   Пропущено: {result.error}")
+    finally:
+        for thread, _ in prefetched.values():
+            thread.join()
 
     _write_report(store, task_id)
     reporter.log(_summary(store, task_id))

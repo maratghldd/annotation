@@ -147,6 +147,7 @@ class PipelinePayload(BaseModel):
     max_review_iterations: Optional[int] = Field(default=None, ge=1, le=5)
     chunk_chars: Optional[int] = Field(default=None, ge=1000, le=20000)
     max_chunks: Optional[int] = Field(default=None, ge=1, le=200)
+    fast_foreign: Optional[bool] = None
 
 
 class FolderTaskPayload(ModelsPayload, PipelinePayload):
@@ -223,6 +224,14 @@ def _options(payload: PipelinePayload) -> PipelineOptions:
         ),
         chunk_chars=payload.chunk_chars or settings.chunk_chars,
         max_chunks=payload.max_chunks or settings.max_chunks,
+        direct_annotation_chars=settings.annotation_direct_chars,
+        translate_workers=settings.translate_workers,
+        fast_foreign=(
+            settings.fast_foreign_mode
+            if payload.fast_foreign is None
+            else payload.fast_foreign
+        ),
+        cache_dir=settings.data_dir / "cache",
     )
 
 

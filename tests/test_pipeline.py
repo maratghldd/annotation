@@ -5,7 +5,7 @@ from docx import Document
 from config import settings
 from core.errors import Cancelled, OllamaError
 from core.ollama import ModelSet
-from core.pipeline import DocumentAnalyzer, PipelineOptions
+from core.pipeline import DocumentAnalyzer, PipelineOptions, clear_llm_cache
 from core.processing import DocumentProcessor
 from core.prompts import PromptStore
 
@@ -104,6 +104,10 @@ def analyzer_factory(tmp_path):
             max_review_iterations=option_overrides.get("max_review_iterations", 2),
             chunk_chars=option_overrides.get("chunk_chars", 6000),
             max_chunks=option_overrides.get("max_chunks", 12),
+            direct_annotation_chars=option_overrides.get("direct_annotation_chars", 24000),
+            translate_workers=option_overrides.get("translate_workers", 2),
+            fast_foreign=option_overrides.get("fast_foreign", False),
+            cache_dir=option_overrides.get("cache_dir"),
         )
         return DocumentAnalyzer(
             client=client,
@@ -165,6 +169,7 @@ def test_long_document_uses_digests(analyzer_factory, tmp_path):
         enable_review=True,
         chunk_chars=400,
         max_chunks=3,
+        direct_annotation_chars=200,
     )
     reporter = DummyReporter()
 
@@ -173,12 +178,99 @@ def test_long_document_uses_digests(analyzer_factory, tmp_path):
     assert result.status == "success"
     kinds = [kind for _, kind in client.calls]
     assert kinds.count("translate") == 12
-    assert kinds.count("digest") == 16
+    assert kinds.count("digest") == 2
     assert kinds.count("annotate") == 1
     assert result.chunks == 12
     assert result.total_chunks == 12
     assert result.hierarchical is True
-    assert any("группами" in message for message in reporter.logs)
+    assert any("Групповая обработка" in message for message in reporter.logs)
+
+
+def test_small_document_skips_digests(analyzer_factory, tmp_path):
+    paragraphs = [
+        f"Розділ {index}. " + "Деталі договору щодо поставки обладнання. " * 4
+        for index in range(3)
+    ]
+    source = make_docx(tmp_path / "doc.docx", paragraphs)
+    client = FakeClient()
+    analyzer = analyzer_factory(client, chunk_chars=200, max_chunks=12)
+
+    result = analyzer.analyze(source, tmp_path / "out", source.name, DummyReporter())
+
+    assert result.status == "success"
+    assert result.hierarchical is False
+    assert result.total_chunks > 1
+    kinds = [kind for _, kind in client.calls]
+    assert kinds == ["annotate"]
+
+
+def test_intermediate_results_are_cached(analyzer_factory, tmp_path):
+    source = make_docx(
+        tmp_path / "doc.docx",
+        ["Розділ 1. " + "Деталі договору щодо поставки обладнання. " * 60],
+    )
+    client = FakeClient()
+    analyzer = analyzer_factory(
+        client,
+        enable_translation=True,
+        chunk_chars=200,
+        direct_annotation_chars=200,
+    )
+
+    analyzer.analyze(source, tmp_path / "out1", source.name, DummyReporter())
+    first_calls = list(client.calls)
+    assert sum(1 for _, kind in first_calls if kind == "digest") >= 1
+
+    analyzer.analyze(source, tmp_path / "out2", source.name, DummyReporter())
+    second_calls = client.calls[len(first_calls) :]
+    assert [kind for _, kind in second_calls] == ["annotate"]
+
+
+def test_fast_foreign_skips_translation(analyzer_factory, tmp_path):
+    source = make_docx(
+        tmp_path / "doc.docx",
+        ["Документ містить текст про поставку обладнання. " * 10],
+    )
+    client = FakeClient()
+    analyzer = analyzer_factory(
+        client,
+        enable_translation=True,
+        fast_foreign=True,
+        chunk_chars=200,
+        direct_annotation_chars=200,
+    )
+    reporter = DummyReporter()
+
+    result = analyzer.analyze(source, tmp_path / "out", source.name, reporter)
+
+    assert result.status == "success"
+    assert "translate" not in [kind for _, kind in client.calls]
+    assert any("Быстрый режим" in message for message in reporter.logs)
+
+
+def test_intermediate_results_persist_on_disk(analyzer_factory, tmp_path):
+    source = make_docx(
+        tmp_path / "doc.docx",
+        ["Розділ 1. " + "Деталі договору щодо поставки обладнання. " * 60],
+    )
+    client = FakeClient()
+    options = {
+        "enable_translation": True,
+        "chunk_chars": 200,
+        "direct_annotation_chars": 200,
+        "cache_dir": tmp_path / "cache",
+    }
+    analyzer_factory(client, **options).analyze(
+        source, tmp_path / "out1", source.name, DummyReporter()
+    )
+    first_count = len(client.calls)
+    clear_llm_cache()
+
+    analyzer_factory(client, **options).analyze(
+        source, tmp_path / "out2", source.name, DummyReporter()
+    )
+    second_calls = client.calls[first_count:]
+    assert [kind for _, kind in second_calls] == ["annotate"]
 
 
 def test_review_fail_then_pass(analyzer_factory, tmp_path):

@@ -217,7 +217,7 @@
           enable_translation: true,
           enable_review: true,
           max_annotation_chars: 800,
-          max_review_iterations: 2,
+          max_review_iterations: 1,
           chunk_chars: 6000,
           max_chunks: 12,
         },
@@ -402,7 +402,7 @@
       ),
       max_review_iterations: toInt(
         state.params.max_review_iterations,
-        defaults.max_review_iterations || 2,
+        defaults.max_review_iterations || 1,
         1,
         5,
       ),
@@ -437,7 +437,7 @@
     state.taskId = task.id;
     localStorage.setItem(KEY_TASK, task.id);
     state.logOffset = 0;
-    state.logSeq = 0;
+    state.logSeq = Number(task.log_seq ?? task.log_total ?? 0);
     state.pollFailures = 0;
     state.results = [];
     renderResults();
@@ -969,6 +969,7 @@
     state.chat.busy = true;
     $('chatInput').value = '';
     $('btnChatSend').disabled = true;
+    $('btnChatCoverage').disabled = true;
     renderChat();
 
     try {
@@ -992,6 +993,7 @@
     } finally {
       state.chat.busy = false;
       $('btnChatSend').disabled = false;
+      $('btnChatCoverage').disabled = false;
       renderChat();
       $('chatInput').focus();
     }
@@ -1555,6 +1557,19 @@
 
     ['maxAnnotationChars', 'maxReviewIterations'].forEach((id) => {
       $(id).addEventListener('input', saveParams);
+    });
+    $('btnSaveParams').addEventListener('click', () => {
+      saveParams();
+      $('paramsHint').textContent = 'Сохранено.';
+      toast('Настройки сохранены.', 'success', 1800);
+    });
+    $('btnResetParams').addEventListener('click', () => {
+      const defaults = (state.config && state.config.defaults) || {};
+      $('maxAnnotationChars').value = defaults.max_annotation_chars || 800;
+      $('maxReviewIterations').value = defaults.max_review_iterations || 1;
+      saveParams();
+      $('paramsHint').textContent = 'Сброшено к значениям по умолчанию.';
+      toast('Настройки сброшены.', 'info', 1800);
     });
 
     $('promptSelect').addEventListener('change', () => selectPrompt($('promptSelect').value));

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 APP_NAME = "Аннотирование документов"
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.4.6"
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = BASE_DIR / "data"
@@ -85,6 +85,9 @@ class Settings:
     max_review_iterations: int
     chunk_chars: int
     max_chunks: int
+    annotation_direct_chars: int
+    translate_workers: int
+    fast_foreign_mode: bool
 
     max_pdf_pages: int
     ocr_lang: str
@@ -153,9 +156,12 @@ def load_settings() -> Settings:
         enable_translation=_env_bool("ENABLE_TRANSLATION", True),
         enable_review=_env_bool("ENABLE_REVIEW", True),
         max_annotation_chars=_env_int("MAX_ANNOTATION_CHARS", 800, 200, 4000),
-        max_review_iterations=_env_int("MAX_REVIEW_ITERATIONS", 2, 1, 5),
+        max_review_iterations=_env_int("MAX_REVIEW_ITERATIONS", 1, 1, 5),
         chunk_chars=_env_int("CHUNK_CHARS", 6000, 1000, 20000),
         max_chunks=_env_int("MAX_CHUNKS", 12, 1, 200),
+        annotation_direct_chars=_env_int("ANNOTATION_DIRECT_CHARS", 24000, 4000, 60000),
+        translate_workers=_env_int("TRANSLATE_WORKERS", 2, 1, 4),
+        fast_foreign_mode=_env_bool("FAST_FOREIGN_MODE", False),
         max_pdf_pages=_env_int("MAX_PDF_PAGES", 50, 1, 500),
         ocr_lang=_env_str("OCR_LANG", "rus+eng"),
         ocr_dpi=_env_int("OCR_DPI", 200, 100, 400),

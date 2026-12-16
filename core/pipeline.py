@@ -1,19 +1,22 @@
 """Pipeline обработки документа: перевод → аннотация → проверка."""
 from __future__ import annotations
 
+import hashlib
 import logging
+import threading
 import time
 import uuid
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, List, Optional, Protocol, Tuple
+from typing import Callable, Dict, List, Optional, Protocol, Tuple
 
 from .errors import Cancelled, OllamaError, PipelineError
 from .language import detect_language
 from .ollama import ModelSet, OllamaClient
 from .processing import DocumentProcessor
 from .prompts import PromptStore
-from .review import STATUS_PASSED, STATUS_UNPARSED, parse_review
+from .review import STATUS_FAILED, STATUS_PASSED, STATUS_UNPARSED, parse_review
 from .text import (
     annotation_problem,
     clamp_text,
@@ -25,6 +28,15 @@ from .text import (
 )
 
 logger = logging.getLogger(__name__)
+
+_LLM_CACHE: Dict[Tuple[str, str], str] = {}
+_LLM_CACHE_LOCK = threading.Lock()
+_MAX_LLM_CACHE = 256
+
+
+def clear_llm_cache() -> None:
+    with _LLM_CACHE_LOCK:
+        _LLM_CACHE.clear()
 
 
 class Reporter(Protocol):
@@ -41,9 +53,13 @@ class PipelineOptions:
     enable_translation: bool = True
     enable_review: bool = True
     max_annotation_chars: int = 800
-    max_review_iterations: int = 2
+    max_review_iterations: int = 1
     chunk_chars: int = 6000
     max_chunks: int = 12
+    direct_annotation_chars: int = 24000
+    translate_workers: int = 2
+    fast_foreign: bool = False
+    cache_dir: Optional[Path] = None
 
 
 @dataclass
@@ -115,6 +131,9 @@ class DocumentAnalyzer:
         target_root: Path,
         relative: Path,
         reporter: Reporter,
+        prepared_path: Optional[Path] = None,
+        prepared_text: Optional[str] = None,
+        prepared_ocr: bool = False,
     ) -> AnalysisResult:
         started = time.monotonic()
         result = AnalysisResult(
@@ -124,17 +143,31 @@ class DocumentAnalyzer:
             relative_path=str(relative),
         )
         try:
-            reporter.log("Подготовка файла")
-            self.processor.ocr_used = False
-            prepared = self.processor.prepare(source, target_root, relative)
-            result.file_name = prepared.name
-            result.output_path = str(prepared)
-            if self._on_file_created is not None:
-                # Файл мог быть создан до отмены — сразу учитываем его для очистки.
-                self._on_file_created(prepared)
+            if prepared_path is not None:
+                reporter.log("Текст подготовлен заранее")
+                prepared = prepared_path
+                self.processor.ocr_used = prepared_ocr
+                result.file_name = prepared.name
+                result.output_path = str(prepared)
+                if self._on_file_created is not None:
+                    self._on_file_created(prepared)
+                text = (
+                    prepared_text
+                    if prepared_text is not None
+                    else self.processor.extract_text(prepared)
+                )
+            else:
+                reporter.log("Подготовка файла")
+                self.processor.ocr_used = False
+                prepared = self.processor.prepare(source, target_root, relative)
+                result.file_name = prepared.name
+                result.output_path = str(prepared)
+                if self._on_file_created is not None:
+                    # Файл мог быть создан до отмены — сразу учитываем его для очистки.
+                    self._on_file_created(prepared)
 
-            reporter.log("Чтение текста")
-            text = self.processor.extract_text(prepared)
+                reporter.log("Чтение текста")
+                text = self.processor.extract_text(prepared)
             if not normalize_text(text):
                 raise PipelineError(
                     "В документе не найден текст (возможно, это скан или пустой файл)."
@@ -288,6 +321,24 @@ class DocumentAnalyzer:
     def _run_pipeline(
         self, text: str, filename: str, reporter: Reporter
     ) -> Tuple[str, str, str, int, int, bool, bool, str]:
+        try:
+            return self._run_pipeline_impl(text, filename, reporter)
+        except PipelineError:
+            if not self.options.fast_foreign:
+                raise
+            reporter.log(
+                "Быстрый режим не дал результата — повторяю с полным переводом."
+            )
+            original = self.options
+            self.options = replace(original, fast_foreign=False)
+            try:
+                return self._run_pipeline_impl(text, filename, reporter)
+            finally:
+                self.options = original
+
+    def _run_pipeline_impl(
+        self, text: str, filename: str, reporter: Reporter
+    ) -> Tuple[str, str, str, int, int, bool, bool, str]:
         (
             working,
             digest_material,
@@ -333,6 +384,10 @@ class DocumentAnalyzer:
             language = detect_language(text)
             if language == "ru":
                 reporter.log("Текст уже на русском — перевод пропущен.")
+            elif self.options.fast_foreign:
+                reporter.log(
+                    "Быстрый режим: перевод пропущен, конспект сразу по оригиналу."
+                )
             else:
                 reporter.log("Текст не на русском — перевожу.")
                 working = self._translate(chunks, filename, reporter)
@@ -341,26 +396,24 @@ class DocumentAnalyzer:
         digest_material: Optional[str] = None
         review_source = "\n\n".join(working)
         hierarchical = False
+        direct_limit = max(200, self.options.direct_annotation_chars)
 
         if len(working) > 1:
-            reporter.log(f"Сборка конспектов фрагментов ({len(working)})")
-            digests = self._build_digest_list(working, reporter)
-            digest_material = "\n\n".join(digests)
-            review_source = digest_material
-
-            if len(working) > chunks_per_group:
+            joined = "\n\n".join(working)
+            if len(joined) <= direct_limit:
+                reporter.log("Документ помещается в контекст — аннотация без конспектов.")
+            else:
                 hierarchical = True
+                groups = self._group_chunks_by_chars(working, direct_limit)
                 reporter.log(
-                    f"Документ большой: {len(working)} фрагментов. "
-                    f"Конспекты дополнительно сжимаются группами по {chunks_per_group}."
+                    f"Групповая обработка: {len(working)} фрагментов "
+                    f"в {len(groups)} групп."
                 )
-                summaries = self._build_group_summaries(
-                    digests, chunks_per_group, reporter
-                )
+                summaries = self._summarize_groups(groups, reporter)
                 level = 1
                 while (
                     len(summaries) > 1
-                    and sum(len(summary) for summary in summaries) > 24000
+                    and sum(len(summary) for summary in summaries) > direct_limit
                 ):
                     next_summaries = self._build_group_summaries(
                         summaries, chunks_per_group, reporter
@@ -394,9 +447,10 @@ class DocumentAnalyzer:
     def _translate(
         self, chunks: List[str], filename: str, reporter: Reporter
     ) -> List[str]:
-        translated: List[str] = []
         total = len(chunks)
-        for index, chunk in enumerate(chunks, start=1):
+
+        def translate_one(item):
+            index, chunk = item
             reporter.log(f"Перевод фрагмента {index} из {total}")
             prompt = self.prompts.render(
                 "translate",
@@ -406,15 +460,23 @@ class DocumentAnalyzer:
                 text=chunk,
             )
             try:
-                result = self._generate(self.models.translate, prompt, reporter)
+                result = self._cached_generate(
+                    self.models.translate, prompt, reporter
+                )
             except OllamaError as error:
                 reporter.log(
                     f"Перевод фрагмента {index} не удался ({error}); использую оригинал."
                 )
                 result = chunk
-            translated.append(result or chunk)
             reporter.progress(0.08 + 0.32 * index / total)
-        return translated
+            return result or chunk
+
+        workers = max(1, min(total, int(self.options.translate_workers)))
+        if workers <= 1:
+            return [translate_one(item) for item in enumerate(chunks, start=1)]
+
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            return list(executor.map(translate_one, enumerate(chunks, start=1)))
 
     def _build_digest_list(self, chunks: List[str], reporter: Reporter) -> List[str]:
         limit = min(600, max(300, self.options.max_annotation_chars))
@@ -442,14 +504,38 @@ class DocumentAnalyzer:
         reporter.log("Конспекты готовы")
         return digests
 
+    def _group_chunks_by_chars(
+        self, chunks: List[str], budget_chars: int
+    ) -> List[List[str]]:
+        groups: List[List[str]] = []
+        current: List[str] = []
+        used = 0
+        for chunk in chunks:
+            size = len(chunk) + (2 if current else 0)
+            if current and used + size > budget_chars:
+                groups.append(current)
+                current = []
+                used = 0
+                size = len(chunk)
+            current.append(chunk)
+            used += size
+        if current:
+            groups.append(current)
+        return groups
+
     def _build_group_summaries(
         self, digests: List[str], group_size: int, reporter: Reporter
     ) -> List[str]:
-        limit = min(600, max(300, self.options.max_annotation_chars))
         groups = [
             digests[index : index + group_size]
             for index in range(0, len(digests), group_size)
         ]
+        return self._summarize_groups(groups, reporter)
+
+    def _summarize_groups(
+        self, groups: List[List[str]], reporter: Reporter
+    ) -> List[str]:
+        limit = min(600, max(300, self.options.max_annotation_chars))
         summaries: List[str] = []
         for index, group in enumerate(groups, start=1):
             text = "\n\n".join(group)
@@ -462,7 +548,7 @@ class DocumentAnalyzer:
             )
             try:
                 summary = clean_annotation(
-                    self._generate(self.models.annotate, prompt, reporter)
+                    self._cached_generate(self.models.annotate, prompt, reporter)
                 )
             except OllamaError as error:
                 reporter.log(f"Групповой конспект {index} не удался: {error}")
@@ -577,6 +663,8 @@ class DocumentAnalyzer:
                 return self._sanitize_title(title) or title, "passed", report
             if outcome.status == STATUS_UNPARSED:
                 return self._sanitize_title(title) or title, "warnings", report
+            if outcome.status != STATUS_FAILED:
+                return self._sanitize_title(title) or title, "warnings", report
 
             if attempt >= iterations:
                 break
@@ -615,3 +703,42 @@ class DocumentAnalyzer:
             prompt,
             cancel=lambda: reporter.cancelled,
         )
+
+    def _cached_generate(self, model: str, prompt: str, reporter: Reporter) -> str:
+        key_hex = hashlib.sha256(
+            (model + "\0" + prompt).encode("utf-8")
+        ).hexdigest()
+        key = (model, key_hex)
+        with _LLM_CACHE_LOCK:
+            cached = _LLM_CACHE.get(key)
+        if cached is not None:
+            return cached
+
+        cache_path = None
+        if self.options.cache_dir is not None:
+            cache_path = Path(self.options.cache_dir) / f"{key_hex}.txt"
+            try:
+                if cache_path.exists():
+                    cached = cache_path.read_text(encoding="utf-8")
+                    with _LLM_CACHE_LOCK:
+                        _LLM_CACHE[key] = cached
+                    return cached
+            except OSError as error:
+                logger.warning("Не удалось прочитать кеш %s: %s", cache_path, error)
+
+        result = self._generate(model, prompt, reporter)
+        with _LLM_CACHE_LOCK:
+            _LLM_CACHE[key] = result
+            while len(_LLM_CACHE) > _MAX_LLM_CACHE:
+                _LLM_CACHE.pop(next(iter(_LLM_CACHE)))
+        if cache_path is not None:
+            try:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = cache_path.with_name(
+                    f"{cache_path.stem}.{threading.get_ident()}.tmp"
+                )
+                temporary.write_text(result, encoding="utf-8")
+                temporary.replace(cache_path)
+            except OSError as error:
+                logger.warning("Не удалось записать кеш %s: %s", cache_path, error)
+        return result
