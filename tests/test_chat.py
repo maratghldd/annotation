@@ -1,6 +1,7 @@
 """Тесты контекста чата."""
 from core.chat import (
     build_chat_context,
+    build_deep_context,
     build_overview_context,
     clean_chat_reply,
     detect_chat_mode,
@@ -94,3 +95,13 @@ def test_overview_context_covers_document_edges():
 def test_overview_context_returns_short_document_whole():
     text = "Короткий документ целиком."
     assert build_overview_context(text, budget_chars=4000) == text
+
+
+def test_deep_context_includes_document_summary():
+    context = build_deep_context(
+        "Текст документа.",
+        "Группа 1: конспект всего документа.",
+        budget_chars=2000,
+    )
+    assert "Сводка по всему документу" in context
+    assert "Группа 1" in context

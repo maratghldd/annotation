@@ -44,6 +44,8 @@ class Task:
     processed_files: int = 0
     cancel_requested: bool = False
     logs: List[str] = field(default_factory=list)
+    log_serials: List[int] = field(default_factory=list)
+    log_seq: int = 0
     results: List[dict] = field(default_factory=list)
     created_files: List[str] = field(default_factory=list)
     chats: Dict[str, List[dict]] = field(default_factory=dict)
@@ -212,17 +214,28 @@ class TaskStore:
         text = str(message)
         if not text:
             return
-        task.logs.extend(text.splitlines() or [""])
+        for line in text.splitlines() or [""]:
+            task.log_seq += 1
+            task.logs.append(line)
+            task.log_serials.append(task.log_seq)
         overflow = len(task.logs) - _MAX_LOG_LINES
         if overflow > 0:
             del task.logs[:overflow]
+            del task.log_serials[:overflow]
 
     # ---------------------------------------------------------------- снимок
 
-    def snapshot(self, task: Task, log_from: int = 0) -> dict:
+    def snapshot(self, task: Task, log_from: int = 0, log_after: int = 0) -> dict:
         with self._lock:
             logs = task.logs
-            start = max(0, min(int(log_from or 0), len(logs)))
+            if log_after and log_after > 0:
+                start = len(logs)
+                for index, serial in enumerate(task.log_serials):
+                    if serial > log_after:
+                        start = index
+                        break
+            else:
+                start = max(0, min(int(log_from or 0), len(logs)))
             success = sum(1 for item in task.results if item.get("status") == "success")
             errors = sum(1 for item in task.results if item.get("status") != "success")
             return {
@@ -244,6 +257,7 @@ class TaskStore:
                 "logs": logs[start:],
                 "log_total": len(logs),
                 "log_from": start,
+                "log_seq": task.log_seq,
             }
 
     def list_results(self, task_id: str) -> List[dict]:

@@ -31,10 +31,17 @@ ANNOTATION = "Тестовая аннотация документа о пост
 
 
 class FakeClient:
-    def __init__(self, review_outcomes=("PASS",), fail_translate=False, empty_annotation=False):
+    def __init__(
+        self,
+        review_outcomes=("PASS",),
+        fail_translate=False,
+        empty_annotation=False,
+        annotation_sequence=None,
+    ):
         self.review_outcomes = list(review_outcomes)
         self.fail_translate = fail_translate
         self.empty_annotation = empty_annotation
+        self.annotation_sequence = list(annotation_sequence or [])
         self.calls = []
 
     @staticmethod
@@ -64,6 +71,8 @@ class FakeClient:
         if kind == "digest":
             return "Ключевой факт фрагмента."
         if kind == "annotate":
+            if self.annotation_sequence:
+                return self.annotation_sequence.pop(0)
             return "" if self.empty_annotation else ANNOTATION
         if kind == "fix":
             return "Исправленная аннотация документа."
@@ -140,7 +149,7 @@ def test_annotation_is_clamped_to_limit(analyzer_factory, tmp_path):
 
     assert result.status == "success"
     assert len(result.title) <= 40
-    assert result.title.endswith("…")
+    assert not result.title.endswith("…")
 
 
 def test_long_document_uses_digests(analyzer_factory, tmp_path):
@@ -163,11 +172,13 @@ def test_long_document_uses_digests(analyzer_factory, tmp_path):
 
     assert result.status == "success"
     kinds = [kind for _, kind in client.calls]
-    assert kinds.count("translate") == 3
-    assert kinds.count("digest") == 3
+    assert kinds.count("translate") == 12
+    assert kinds.count("digest") == 16
     assert kinds.count("annotate") == 1
-    assert result.chunks == 3
-    assert any("слишком длинный" in message for message in reporter.logs)
+    assert result.chunks == 12
+    assert result.total_chunks == 12
+    assert result.hierarchical is True
+    assert any("группами" in message for message in reporter.logs)
 
 
 def test_review_fail_then_pass(analyzer_factory, tmp_path):
@@ -247,6 +258,41 @@ def test_empty_annotation_is_error(analyzer_factory, tmp_path):
 
     assert result.status == "error"
     assert "пустой ответ" in (result.error or "")
+
+
+def test_annotation_with_placeholder_is_repaired(analyzer_factory, tmp_path):
+    source = make_docx(tmp_path / "doc.docx", ["Текст документа."])
+    client = FakeClient(
+        annotation_sequence=["[Аннотация документа — вставить текст]", ANNOTATION]
+    )
+    analyzer = analyzer_factory(client)
+    reporter = DummyReporter()
+
+    result = analyzer.analyze(source, tmp_path / "out", source.name, reporter)
+
+    assert result.status == "success"
+    assert result.title == ANNOTATION
+    kinds = [kind for _, kind in client.calls]
+    assert kinds.count("annotate") == 2
+    assert any("требует исправления" in message for message in reporter.logs)
+
+
+def test_annotation_with_trailing_ellipsis_is_repaired(analyzer_factory, tmp_path):
+    source = make_docx(tmp_path / "doc.docx", ["Текст документа."])
+    client = FakeClient(annotation_sequence=["Текст документа…", ANNOTATION])
+    analyzer = analyzer_factory(client)
+    reporter = DummyReporter()
+
+    result = analyzer.analyze(source, tmp_path / "out", source.name, reporter)
+
+    assert result.status == "success"
+    assert result.title == ANNOTATION
+    assert kinds_count(client, "annotate") == 2
+    assert any("требует исправления" in message for message in reporter.logs)
+
+
+def kinds_count(client, kind):
+    return sum(1 for _, item in client.calls if item == kind)
 
 
 def test_empty_document_is_error(analyzer_factory, tmp_path):

@@ -46,7 +46,7 @@ from core import (
 )
 from core.chat import (
     build_chat_context,
-    build_overview_context,
+    build_deep_context,
     clean_chat_reply,
     detect_chat_mode,
     format_chat_history,
@@ -569,9 +569,9 @@ async def create_file_task(
 
 
 @app.get("/api/tasks/{task_id}")
-def get_task(task_id: str, log_from: int = 0):
+def get_task(task_id: str, log_from: int = 0, log_after: int = 0):
     task = _get_task(task_id)
-    return store.snapshot(task, log_from=log_from)
+    return store.snapshot(task, log_from=log_from, log_after=log_after)
 
 
 @app.post("/api/tasks/{task_id}/cancel")
@@ -672,8 +672,10 @@ def ask_result_chat(task_id: str, result_id: str, payload: ChatPayload):
     try:
         text = _processor(NullReporter()).extract_text(path)
         if mode == "deep":
-            context = build_overview_context(
-                text, budget_chars=settings.chat_deep_context_chars
+            context = build_deep_context(
+                text,
+                digests=result.get("digests") or "",
+                budget_chars=settings.chat_deep_context_chars,
             )
         else:
             context = build_chat_context(
@@ -682,24 +684,40 @@ def ask_result_chat(task_id: str, result_id: str, payload: ChatPayload):
     except (PipelineError, OSError) as error:
         logger.warning("Не удалось прочитать документ для чата: %s", error)
 
-    history_text = (
-        format_chat_history(history, settings.chat_history_messages) or "—"
+    total_chunks = result.get("total_chunks") or result.get("chunks") or 0
+    truncated = bool(result.get("truncated"))
+    coverage = (
+        f"В документе {total_chunks} фрагментов; "
+        + (
+            "аннотация построена не по всему документу."
+            if truncated
+            else "аннотация построена по всему документу."
+        )
     )
-
     if mode == "deep":
         mode_instruction = (
             "РЕЖИМ: ГЛУБОКИЙ ОБЗОР.\n"
             "Нужен связный обзор всего документа, а не поиск готового раздела. "
+            "Ниже дана сводка по всему документу и/или выбранные фрагменты. "
             "Сделай пересказ, аннотацию или анализ сам: выдели главную мысль, "
             "ключевые события, контекст и выводы. Не копируй сохранённую "
-            "аннотацию и не ограничивайся списком фактов."
+            "аннотацию и не ограничивайся списком фактов. Не делай вывод, что "
+            "аннотация вымышлена, если её фактов нет в показанной выборке: "
+            "проверь по сводке."
         )
     else:
         mode_instruction = (
             "РЕЖИМ: БЫСТРЫЙ ОТВЕТ.\n"
-            "Ответь на точечный вопрос точно и коротко. Если нужен факт, "
-            "цифра или цитата — дай их."
+            "Ниже показана выборка фрагментов, а не весь документ. Отвечай на "
+            "точечный вопрос точно и коротко. Если нужен факт, цифра или "
+            "цитата — дай их. Не утверждай, что чего-то нет в документе, если "
+            "этого нет в выборке; говори «в показанных фрагментах»."
         )
+    mode_instruction = f"{mode_instruction}\n{coverage}"
+
+    history_text = (
+        format_chat_history(history, settings.chat_history_messages) or "—"
+    )
 
     try:
         prompt = prompts.render(

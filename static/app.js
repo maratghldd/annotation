@@ -29,6 +29,8 @@
     pollTimer: null,
     pollFailures: 0,
     logOffset: 0,
+    logSeq: 0,
+    pollGeneration: 0,
     results: [],
     filter: 'all',
     search: '',
@@ -441,6 +443,7 @@
     state.taskId = task.id;
     localStorage.setItem(KEY_TASK, task.id);
     state.logOffset = 0;
+    state.logSeq = 0;
     state.pollFailures = 0;
     state.results = [];
     renderResults();
@@ -455,8 +458,7 @@
     state.taskId = snapshot.id;
     state.task = snapshot;
     showTaskCard(snapshot);
-    appendLogs(snapshot.logs || []);
-    state.logOffset = snapshot.log_total || 0;
+    state.logSeq = snapshot.log_seq || snapshot.log_total || 0;
     updateTask(snapshot);
 
     if (!TERMINAL.includes(snapshot.status)) {
@@ -470,18 +472,19 @@
 
   function startPolling() {
     clearTimeout(state.pollTimer);
-    poll();
+    state.pollGeneration += 1;
+    poll(state.pollGeneration);
   }
 
-  async function poll() {
-    if (!state.taskId) return;
+  async function poll(generation) {
+    if (!state.taskId || generation !== state.pollGeneration) return;
     const taskId = state.taskId;
 
     try {
-      const snapshot = await api(`/api/tasks/${taskId}?log_from=${state.logOffset}`);
-      if (state.taskId !== taskId) return;
+      const snapshot = await api(`/api/tasks/${taskId}?log_after=${state.logSeq}`);
+      if (state.taskId !== taskId || generation !== state.pollGeneration) return;
       state.pollFailures = 0;
-      state.logOffset = (snapshot.log_from || 0) + (snapshot.logs || []).length;
+      state.logSeq = Number(snapshot.log_seq ?? state.logSeq);
       if (TERMINAL.includes(snapshot.status)) {
         finishTask(snapshot);
         return;
@@ -496,7 +499,8 @@
       }
     }
 
-    state.pollTimer = setTimeout(poll, 900);
+    if (generation !== state.pollGeneration) return;
+    state.pollTimer = setTimeout(() => poll(generation), 900);
   }
 
   function updateTask(snapshot) {
@@ -677,6 +681,8 @@
     const meta = [];
     if (item.chars) meta.push(`${formatNumber(item.chars)} симв.`);
     if (item.ocr_used) meta.push('OCR');
+    if (item.hierarchical) meta.push('групповая сводка');
+    if (item.truncated) meta.push('обработано частично');
     if (item.chunks > 1) meta.push(`${item.chunks} фрагм.`);
     if (item.duration_s) meta.push(formatDuration(item.duration_s));
 

@@ -1,7 +1,5 @@
-# Необязательные зависимости для распознавания сканов PDF.
-# Нужен также установленный Tesseract с языковыми пакетами:
-#   Windows: https://github.com/UB-Mannheim/tesseract/wiki (выберите Russian)
-#   Linux:   sudo apt install tesseract-ocr tesseract-ocr-rus
-#   macOS:   brew install tesseract tesseract-lang
+# Optional OCR dependencies.
+# Also requires Tesseract with the Russian language data installed.
+# Windows: https://github.com/UB-Mannheim/tesseract/wiki
 pytesseract>=0.3.10
 Pillow>=10

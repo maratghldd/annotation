@@ -236,6 +236,16 @@ def _write_report(store: TaskStore, task_id: str) -> Optional[Path]:
                 "skipped": "не проводилась",
             }.get(review, review or "—")
             lines.append(f"    Проверка: {review_label}")
+            total_chunks = item.get("total_chunks") or item.get("chunks") or 0
+            if total_chunks:
+                mode = (
+                    "иерархическая сводка"
+                    if item.get("hierarchical")
+                    else "конспекты фрагментов"
+                )
+                lines.append(f"    Обработка: {mode}, фрагментов: {total_chunks}")
+            if item.get("truncated"):
+                lines.append("    Внимание: документ обработан не полностью.")
         else:
             lines.append(f"    ОШИБКА: {item.get('error') or 'не удалось обработать'}")
         lines.append("")

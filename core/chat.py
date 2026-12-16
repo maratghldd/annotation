@@ -125,6 +125,28 @@ def build_overview_context(document_text: str, budget_chars: int = 24000) -> str
     return f"{note}\n\n{body}"
 
 
+def build_deep_context(
+    document_text: str,
+    digests: str = "",
+    budget_chars: int = 24000,
+) -> str:
+    """Собирает контекст для обзора: сводку по всему документу и выборку."""
+    digest_text = normalize_text(digests or "")
+    if not digest_text:
+        return build_overview_context(document_text, budget_chars)
+
+    budget = max(1000, int(budget_chars))
+    digest_budget = int(budget * 0.6)
+    digest_part = clamp_text(digest_text, digest_budget)
+    remainder = max(1000, budget - len(digest_part) - 160)
+    raw_part = build_overview_context(document_text, remainder)
+    header = "Сводка по всему документу (конспекты групп):\n"
+    parts = [header + digest_part]
+    if raw_part:
+        parts.append("Дополнительные фрагменты документа:\n" + raw_part)
+    return "\n\n".join(parts)
+
+
 def build_chat_context(
     document_text: str,
     question: str,

@@ -18,6 +18,8 @@ _ANNOTATION_PREFIX = re.compile(
 )
 
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+_BRACKET_PLACEHOLDER_RE = re.compile(r"\[[^\[\]]{0,300}\]")
+_TRAILING_ELLIPSIS_RE = re.compile(r"(?:\.{3,}|…)\s*$")
 
 _QUOTE_PAIRS = {"«": "»", '"': '"', "“": "”", "„": "“", "'": "'", "`": "`"}
 
@@ -152,6 +154,40 @@ def strip_cjk(text: str) -> str:
     return text[: match.start()].rstrip(" \n\t,.;:—–-")
 
 
+def fit_annotation(text: str, limit: int) -> str:
+    """Обрезает аннотацию по границе предложения и не добавляет многоточие."""
+    text = normalize_text(text or "")
+    if limit <= 0 or len(text) <= limit:
+        return text
+
+    cut = text[:limit]
+    threshold = int(limit * 0.5)
+    sentence_positions = [m.start() for m in re.finditer(r"[.!?…](?=\s|$)", cut)]
+    for pos in reversed(sentence_positions):
+        if pos >= threshold:
+            return cut[: pos + 1].rstrip()
+    space = cut.rfind(" ")
+    if space >= threshold:
+        return cut[:space].rstrip()
+    return cut.rstrip(" ,;:-—")
+
+
+def annotation_problem(text: str) -> str:
+    """Возвращает причину, по которой текст не стоит сохранять как аннотацию."""
+    value = (text or "").strip()
+    if not value:
+        return "пустая аннотация"
+    if _BRACKET_PLACEHOLDER_RE.search(value):
+        return "квадратные скобки-заглушки"
+    if _TRAILING_ELLIPSIS_RE.search(value):
+        return "многоточие в конце"
+    return ""
+
+
+def strip_trailing_ellipsis(text: str) -> str:
+    return _TRAILING_ELLIPSIS_RE.sub("", text or "").rstrip()
+
+
 def clean_annotation(text: str) -> str:
     """Убирает типичный «мусор» вокруг сгенерированной аннотации."""
     if not text:
@@ -185,7 +221,10 @@ def clean_annotation(text: str) -> str:
             text = stripped.strip()
 
     # Модель иногда добавляет пояснение в квадратных скобках вместо ответа.
-    if re.fullmatch(r"\[[^\]]{0,400}\]", text):
+    text = _BRACKET_PLACEHOLDER_RE.sub("", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\s+([,.;:!?])", r"\1", text).strip()
+    if not text:
         return ""
 
     return normalize_text(text)

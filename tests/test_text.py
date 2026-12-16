@@ -1,5 +1,12 @@
 """Тесты работы с текстом."""
-from core.text import clamp_text, clean_annotation, normalize_text, split_chunks
+from core.text import (
+    annotation_problem,
+    clamp_text,
+    clean_annotation,
+    fit_annotation,
+    normalize_text,
+    split_chunks,
+)
 
 
 def test_normalize_text_collapses_blank_lines():
@@ -73,3 +80,20 @@ def test_clean_annotation_strips_cjk_drift():
     result = clean_annotation("Договор поставки оборудования. 这份文档是合同")
     assert "Договор поставки" in result
     assert "这份" not in result
+
+
+def test_clean_annotation_removes_bracket_placeholders():
+    result = clean_annotation("Договор поставки [вставить название] оборудования.")
+    assert result == "Договор поставки оборудования."
+
+
+def test_annotation_problem_detects_brackets_and_ellipsis():
+    assert annotation_problem("[Аннотация]") == "квадратные скобки-заглушки"
+    assert annotation_problem("Текст документа…") == "многоточие в конце"
+    assert annotation_problem("Текст документа.") == ""
+
+
+def test_fit_annotation_does_not_add_ellipsis():
+    result = fit_annotation("Первое предложение. Второе предложение.", 20)
+    assert len(result) <= 20
+    assert not result.endswith("…")

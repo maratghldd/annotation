@@ -29,7 +29,7 @@ PROMPT_TITLES: Dict[str, str] = {
 PROMPT_VARIABLES: Dict[str, Tuple[str, ...]] = {
     "translate": ("filename", "part", "parts", "text"),
     "digest": ("part", "parts", "max_chars", "text"),
-    "annotate": ("filename", "max_chars", "text"),
+    "annotate": ("filename", "max_chars", "text", "repair_note"),
     "review": ("original_text", "annotation"),
     "fix": ("original_text", "annotation", "issues", "max_chars"),
     "chat": ("annotation", "context", "history", "question", "mode_instruction"),
@@ -42,6 +42,7 @@ PROMPT_VARIABLE_HINTS: Dict[str, str] = {
     "part": "номер текущего фрагмента",
     "parts": "общее количество фрагментов",
     "max_chars": "предельная длина результата в символах",
+    "repair_note": "комментарий для повторной генерации аннотации",
     "original_text": "исходный текст или конспекты фрагментов, с которыми сверяется аннотация",
     "annotation": "аннотация документа",
     "issues": "замечания проверки, которые нужно устранить",

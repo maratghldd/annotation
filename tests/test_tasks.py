@@ -23,6 +23,19 @@ def wait_for(predicate, timeout=5.0):
     return False
 
 
+def test_logs_are_returned_after_sequence(tmp_path):
+    store = TaskStore(tmp_path / "uploads")
+    task = store.create("folder", "C:/docs", tmp_path / "out")
+    store.log(task.id, "первая\nвторая\nтретья")
+
+    snapshot = store.snapshot(task)
+    assert snapshot["logs"] == ["первая", "вторая", "третья"]
+    assert snapshot["log_seq"] == 3
+
+    tail = store.snapshot(task, log_after=1)
+    assert tail["logs"] == ["вторая", "третья"]
+
+
 def test_store_lifecycle(tmp_path):
     store = TaskStore(tmp_path / "uploads")
     task = store.create("folder", "C:/docs", tmp_path / "out")
