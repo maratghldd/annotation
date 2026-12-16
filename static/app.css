@@ -978,6 +978,7 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
 .chat-modebar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
@@ -1010,6 +1011,7 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
   color: var(--text);
   box-shadow: 0 1px 2px rgba(10, 12, 16, 0.08);
 }
+.chat-coverage-btn { margin-left: auto; }
 
 .chat-messages {
   display: flex;

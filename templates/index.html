@@ -284,25 +284,12 @@
           <span>Попыток проверки</span>
           <input id="maxReviewIterations" type="number" min="1" max="5" step="1">
         </label>
-        <label class="field">
-          <span>Размер фрагмента</span>
-          <div class="input-suffix">
-            <input id="chunkChars" type="number" min="1000" max="20000" step="500">
-            <span>симв.</span>
-          </div>
-        </label>
-        <label class="field">
-          <span>Фрагментов в группе</span>
-          <input id="maxChunks" type="number" min="1" max="200" step="1">
-        </label>
       </div>
       <div class="note-block">
-        <p>Документ делится на фрагменты: по каждому модель делает конспект,
-        затем из конспектов собирается общая аннотация. Для больших документов
-        конспекты дополнительно объединяются в группы, поэтому в обработку
-        попадает весь документ, а не только его начало.</p>
-        <p>«Фрагментов в группе» — сколько конспектов объединяется на одном
-        шаге иерархии. Параметры применяются к новым запускам и к кнопкам
+        <p>Документ автоматически обрабатывается целиком: делится на фрагменты,
+        по каждому модель делает конспект, затем для больших документов строится
+        иерархическая сводка и общая аннотация.</p>
+        <p>Параметры применяются к новым запускам и к кнопкам
         «Перегенерировать» и «Устранить».</p>
       </div>
     </div>
@@ -392,6 +379,7 @@
       <button class="chat-mode" type="button" data-chat-mode="fast" aria-pressed="false" title="Быстро: точечные факты, цифры и цитаты">Быстро</button>
       <button class="chat-mode" type="button" data-chat-mode="deep" aria-pressed="false" title="Глубоко: пересказ, аннотация и анализ">Глубоко</button>
     </div>
+    <button id="btnChatCoverage" class="btn btn-ghost btn-xs chat-coverage-btn" type="button" title="Проверить, охватывает ли аннотация весь документ">Проверить охват</button>
   </div>
   <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
   <form id="chatForm" class="chat-form">

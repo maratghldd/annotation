@@ -230,8 +230,6 @@
 
     $('maxAnnotationChars').value = state.params.max_annotation_chars;
     $('maxReviewIterations').value = state.params.max_review_iterations;
-    $('chunkChars').value = state.params.chunk_chars;
-    $('maxChunks').value = state.params.max_chunks;
     $('maxUploadHint').textContent = state.config.max_upload_mb;
     $('ollamaUrlFooter').textContent = state.config.ollama_url;
 
@@ -249,8 +247,6 @@
       ...state.params,
       max_annotation_chars: toInt($('maxAnnotationChars').value, 800, 200, 4000),
       max_review_iterations: toInt($('maxReviewIterations').value, 2, 1, 5),
-      chunk_chars: toInt($('chunkChars').value, 6000, 1000, 20000),
-      max_chunks: toInt($('maxChunks').value, 40, 1, 200),
     };
     localStorage.setItem(KEY_PARAMS, JSON.stringify(state.params));
   }
@@ -410,8 +406,6 @@
         1,
         5,
       ),
-      chunk_chars: toInt(state.params.chunk_chars, defaults.chunk_chars || 6000, 1000, 20000),
-      max_chunks: toInt(state.params.max_chunks, defaults.max_chunks || 12, 1, 200),
     };
   }
 
@@ -1025,6 +1019,14 @@
     $$('[data-chat-mode]').forEach((button) => {
       button.addEventListener('click', () => setChatMode(button.dataset.chatMode));
     });
+    $('btnChatCoverage').addEventListener('click', () => {
+      setChatMode('deep');
+      sendChat(
+        'Проверь, охватывает ли сохранённая аннотация весь документ. ' +
+          'Опирайся на сводку по всему документу. Кратко укажи, что подтверждено, ' +
+          'а что не вошло в аннотацию.'
+      );
+    });
     $('chatForm').addEventListener('submit', (event) => {
       event.preventDefault();
       sendChat($('chatInput').value);
@@ -1551,7 +1553,7 @@
       });
     });
 
-    ['maxAnnotationChars', 'maxReviewIterations', 'chunkChars', 'maxChunks'].forEach((id) => {
+    ['maxAnnotationChars', 'maxReviewIterations'].forEach((id) => {
       $(id).addEventListener('input', saveParams);
     });
 

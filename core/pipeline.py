@@ -354,9 +354,26 @@ class DocumentAnalyzer:
                     f"Документ большой: {len(working)} фрагментов. "
                     f"Конспекты дополнительно сжимаются группами по {chunks_per_group}."
                 )
-                digest_material = self._build_group_summaries(
+                summaries = self._build_group_summaries(
                     digests, chunks_per_group, reporter
                 )
+                level = 1
+                while (
+                    len(summaries) > 1
+                    and sum(len(summary) for summary in summaries) > 24000
+                ):
+                    next_summaries = self._build_group_summaries(
+                        summaries, chunks_per_group, reporter
+                    )
+                    if len(next_summaries) >= len(summaries):
+                        break
+                    summaries = next_summaries
+                    level += 1
+                    reporter.log(
+                        f"Иерархическая сводка, уровень {level}: "
+                        f"{len(summaries)} групп."
+                    )
+                digest_material = "\n\n".join(summaries)
                 review_source = digest_material
 
         review_budget = max(8000, min(60000, self.options.chunk_chars * 10))
@@ -427,7 +444,7 @@ class DocumentAnalyzer:
 
     def _build_group_summaries(
         self, digests: List[str], group_size: int, reporter: Reporter
-    ) -> str:
+    ) -> List[str]:
         limit = min(600, max(300, self.options.max_annotation_chars))
         groups = [
             digests[index : index + group_size]
@@ -454,7 +471,7 @@ class DocumentAnalyzer:
                 summary = clamp_text(text, limit)
             summaries.append(f"Группа {index}:\n{summary}")
             reporter.progress(0.55 + 0.1 * index / len(groups))
-        return "\n\n".join(summaries)
+        return summaries
 
     def _annotate(
         self,
