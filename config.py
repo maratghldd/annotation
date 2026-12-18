@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 APP_NAME = "Аннотирование документов"
-APP_VERSION = "2.4.6"
+APP_VERSION = "2.4.11"
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = BASE_DIR / "data"
@@ -161,7 +161,7 @@ def load_settings() -> Settings:
         max_chunks=_env_int("MAX_CHUNKS", 12, 1, 200),
         annotation_direct_chars=_env_int("ANNOTATION_DIRECT_CHARS", 24000, 4000, 60000),
         translate_workers=_env_int("TRANSLATE_WORKERS", 2, 1, 4),
-        fast_foreign_mode=_env_bool("FAST_FOREIGN_MODE", False),
+        fast_foreign_mode=_env_bool("FAST_FOREIGN_MODE", True),
         max_pdf_pages=_env_int("MAX_PDF_PAGES", 50, 1, 500),
         ocr_lang=_env_str("OCR_LANG", "rus+eng"),
         ocr_dpi=_env_int("OCR_DPI", 200, 100, 400),

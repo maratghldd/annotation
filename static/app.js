@@ -342,7 +342,12 @@
       select.appendChild(placeholder);
 
       state.models.forEach((model) => {
-        const label = model.name + (model.loaded ? ' · в памяти' : '');
+        const sizeGb = Number(model.size || 0) / (1024 ** 3);
+        const parts = [model.name];
+        if (sizeGb) parts.push(`${sizeGb.toFixed(1)} ГБ`);
+        if (model.loaded) parts.push('в памяти');
+        if (sizeGb > 30) parts.push('может не поместиться в VRAM');
+        const label = parts.join(' · ');
         const option = new Option(label, model.name);
         select.appendChild(option);
       });

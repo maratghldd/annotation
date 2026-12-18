@@ -82,7 +82,10 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
-        runner.stop()
+        try:
+            runner.stop()
+        except KeyboardInterrupt:
+            runner.stop(0)
         logger.info("Сервер остановлен.")
 
 
